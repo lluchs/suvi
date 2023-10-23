@@ -16,3 +16,4 @@ vm:
   kernel: '../linux/nova_build/arch/x86/boot/bzImage'
   initrd: '../initramfs/initramfs.cpio.gz'
   system_map: '../linux/nova_build/System.map'
+  wine_workaround: false

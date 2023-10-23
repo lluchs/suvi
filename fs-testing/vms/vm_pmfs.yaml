@@ -15,3 +15,4 @@ vm:
   kernel: '../linux/pmfs_build/arch/x86/boot/bzImage'
   initrd: '../initramfs/initramfs_pmfs.cpio.gz'
   system_map: '../linux/pmfs_build/System.map'
+  wine_workaround: false

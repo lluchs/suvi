@@ -1,4 +1,5 @@
 /initramfs
+/initramfs_winefs
 /busybox
 /busybox_pmfs
 *.cpio.gz

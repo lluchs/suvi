@@ -15,3 +15,12 @@ deb [check-valid-until=no] http://archive.debian.org/debian jessie main" > /etc/
 apt-get -o Acquire::Check-Valid-Until=false update &&
 apt-get install bc -y --force-yes &&
 /mnt/build-kernel.sh pmfs'
+
+# WineFS
+if test -d fs-testing/linux/winefs_source/Linux-5.1; then
+  if ! test -d fs-testing/linux/winefs; then
+    ln -s winefs_source/Linux-5.1 fs-testing/linux/winefs
+  fi
+fi
+
+fs-testing/linux/build-kernel.sh winefs

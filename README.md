@@ -53,6 +53,10 @@ deb [check-valid-until=no] http://archive.debian.org/debian jessie main" > /etc/
 apt-get -o Acquire::Check-Valid-Until=false update &&
 apt-get install bc -y --force-yes && 
 /mnt/build-kernel.sh pmfs'
+
+git clone https://github.com/utsaslab/WineFS fs-testing/linux/winefs_source
+ln -s winefs_source/Linux-5.1 fs-testing/linux/winefs
+fs-testing/linux/build-kernel.sh winefs
 ```
 
 If the Kernels are cloned to the directories mentioned above `./build-all.sh` can be used to run all build steps.

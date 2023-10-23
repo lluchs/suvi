@@ -21,3 +21,4 @@ vm:
   kernel: '../zil-pmem/linux_build/arch/x86/boot/bzImage'
   initrd: '../initramfs/initramfs_zilpmem.cpio.gz'
   system_map: '../zil_pmem/linux_build/System.map'
+  wine_workaround: false

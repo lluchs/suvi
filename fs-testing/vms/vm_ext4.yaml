@@ -15,3 +15,4 @@ vm:
   kernel: '../linux/mainline_build/arch/x86/boot/bzImage'
   initrd: '../initramfs/initramfs_mainline.cpio.gz'
   system_map: 'linux/mainline_build/System.map'
+  wine_workaround: false
