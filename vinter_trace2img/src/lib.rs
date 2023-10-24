@@ -8,6 +8,10 @@ use std::process::Command;
 use std::rc::Rc;
 use std::time::Instant;
 
+use threadpool::ThreadPool;
+
+use std::sync::mpsc::channel;
+
 use anyhow::{anyhow, bail, Context, Result};
 use itertools::Itertools;
 
@@ -15,7 +19,7 @@ use vinter_common::fptree::FailurePointTree;
 use vinter_common::trace::{self, TraceEntry};
 use vinter_common::{
     CrashImage, CrashImageHash, CrashMetadata, CrashPersistenceType, HeuristicState, SemanticState,
-    SemanticStateHash, Test
+    SemanticStateHash, Test,
 };
 
 mod image;
@@ -460,9 +464,11 @@ impl GenericCrashImageGenerator {
     /// Returns the output path to a semantic state for the given crash image.
     fn crash_image_state_path(&self, hash: &CrashImageHash, ext: &str) -> PathBuf {
         // TODO: enum instead of str for ext?
-        self.output_dir
-            .join("crash_image_states")
-            .join(format!("{}.{}", hash.get_hash().to_hex(), ext))
+        self.output_dir.join("crash_image_states").join(format!(
+            "{}.{}",
+            hash.get_hash().to_hex(),
+            ext
+        ))
     }
 
     /// Returns the output path to a semantic state, indexed by its own hash.
@@ -472,7 +478,11 @@ impl GenericCrashImageGenerator {
             .join(format!("{}.txt", hash.get_hash().to_hex()))
     }
 
-    fn run_state_extractor(&self, crash_img: &CrashImage) -> Result<SemanticState> {
+    fn run_state_extractor(
+        &self,
+        crash_img: &CrashImage,
+        qcow: &std::path::Path,
+    ) -> Result<(PathBuf, PathBuf, std::process::Child)> {
         let cmd = format!(
             "{prefix} && {suffix} && hypercall success",
             prefix = self
@@ -484,9 +494,9 @@ impl GenericCrashImageGenerator {
         );
         let cmd_output_path = self.crash_image_state_path(&crash_img.hash, "state.txt");
         let trace_path = self.crash_image_state_path(&crash_img.hash, "trace.bin");
-        let status = trace_command()?
+        let child = trace_command()?
             .arg("--qcow")
-            .arg(self.output_dir.join("img.qcow2"))
+            .arg(qcow)
             .args(["--load-snapshot", "boot"])
             .arg("--load-pmem")
             .arg(self.crash_image_path(&crash_img.hash))
@@ -500,30 +510,8 @@ impl GenericCrashImageGenerator {
             .arg(&self.vm_config_path)
             .stdout(self.log.try_clone()?)
             .stderr(self.log.try_clone()?)
-            .status()?;
-        if !status.success() {
-            bail!("semantic state extraction failed with status {}", status);
-        }
-        let mut hasher = blake3::Hasher::new();
-        std::io::copy(&mut File::open(&cmd_output_path)?, &mut hasher)
-            .context("could not read semantic state output file")?;
-        let mut successful = false;
-        for entry in trace::parse_trace_file_bin(BufReader::new(
-            File::open(&trace_path).context("could not open trace output file")?,
-        )) {
-            match entry? {
-                TraceEntry::Hypercall { action, .. } if action == "success" => {
-                    successful = true;
-                }
-                _ => {}
-            }
-        }
-        Ok(SemanticState {
-            hash: SemanticStateHash::new(hasher.finalize()),
-            successful,
-            // note: creating an empty Vec does not allocate
-            originating_images: Vec::new(),
-        })
+            .spawn()?;
+        return Ok((cmd_output_path, trace_path, child));
     }
 
     fn insert_crash_image(
@@ -904,14 +892,29 @@ impl GenericCrashImageGenerator {
     pub fn extract_semantic_states(&mut self) -> Result<()> {
         self.timing_start_semantic_state_generation = Instant::now();
 
+        let pool = ThreadPool::new(32); // TODO determine this value somehow
+        let (tx, rx) = channel();
+
         let mut states = HashMap::new();
         for (image_hash, image) in &self.crash_images {
-            let state = self.run_state_extractor(image)?;
+            let tx = tx.clone();
+            let tmpimg = create_tmp_image(self.output_dir.join("img.qcow2"))?;
+            let handle = self.run_state_extractor(image, tmpimg.path());
+            let tmp = image_hash.clone();
+            pool.execute(move || {
+                let state: Result<SemanticState> = finish_state_extractor(handle, tmpimg);
+
+                tx.send((tmp, state)).expect("failed!");
+            });
+        }
+
+        for (image_hash, state) in rx.iter().take(self.crash_images.len()) {
+            let real_state = state?;
             states
-                .entry(state.hash)
-                .or_insert(state)
+                .entry(real_state.hash)
+                .or_insert(real_state)
                 .originating_images
-                .push(*image_hash);
+                .push(image_hash);
         }
 
         // copy unique semantic states
@@ -949,4 +952,44 @@ impl GenericCrashImageGenerator {
     pub fn get_timing_end_semantic_state_generation(&self) -> Instant {
         self.timing_end_semantic_state_generation
     }
+}
+
+fn create_tmp_image(from: PathBuf) -> Result<tempfile::NamedTempFile> {
+    let to = tempfile::NamedTempFile::new()?;
+    std::fs::copy(from, &to)?;
+    return Ok(to);
+}
+
+fn finish_state_extractor(
+    data: Result<(PathBuf, PathBuf, std::process::Child)>,
+    tmpimg: tempfile::NamedTempFile,
+) -> Result<SemanticState> {
+    let (cmd_output_path, trace_path, mut child) = data?;
+
+    let status = child.wait()?;
+    tmpimg.close()?;
+
+    if !status.success() {
+        bail!("semantic state extraction failed with status {}", status);
+    }
+    let mut hasher = blake3::Hasher::new();
+    std::io::copy(&mut File::open(&cmd_output_path)?, &mut hasher)
+        .context("could not read semantic state output file")?;
+    let mut successful = false;
+    for entry in trace::parse_trace_file_bin(BufReader::new(
+        File::open(&trace_path).context("could not open trace output file")?,
+    )) {
+        match entry? {
+            TraceEntry::Hypercall { action, .. } if action == "success" => {
+                successful = true;
+            }
+            _ => {}
+        }
+    }
+    Ok(SemanticState {
+        hash: SemanticStateHash::new(hasher.finalize()),
+        successful,
+        // note: creating an empty Vec does not allocate
+        originating_images: Vec::new(),
+    })
 }

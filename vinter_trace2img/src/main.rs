@@ -229,7 +229,7 @@ fn main() -> Result<()> {
 
             if run_semanticstate {
                 if !json {
-                    println!("Extracing semantic states...");
+                    println!("Extracting semantic states...");
                 }
                 gen.extract_semantic_states()
                     .context("semantic state extraction failed")?;
