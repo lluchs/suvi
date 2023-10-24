@@ -18,6 +18,7 @@ pub struct VM {
     pub system_map: String,
     /// Apply WineFS Workarounds
     pub wine_workaround: bool,
+    pub load_pmem : Option<String>,
 }
 
 /// Format of the VM configuration file.

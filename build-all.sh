@@ -24,3 +24,5 @@ if test -d fs-testing/linux/winefs_source/Linux-5.1; then
 fi
 
 fs-testing/linux/build-kernel.sh winefs
+
+make -C aged_images

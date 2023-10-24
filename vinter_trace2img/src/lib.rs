@@ -3,12 +3,16 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Error};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::time::Instant;
 
-use threadpool::ThreadPool;
+use tempdir::TempDir;
+
+use futures_executor::ThreadPool;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 
 use std::sync::mpsc::channel;
 
@@ -102,6 +106,7 @@ impl MemoryReplayer {
     }
 }
 
+#[derive(Copy, Clone)]
 pub enum CrashImageGenerator {
     None,
     Heuristic,
@@ -169,12 +174,17 @@ const MAX_UNPERSISTED_SUBSETS_LOG2: usize = 4;
 /// thus `MAX_UNPERSISTED_SUBSETS * MAX_PARTIAL_FLUSHES_COUNT`.
 const MAX_PARTIAL_FLUSHES_COUNT: usize = 20;
 const MAX_STATES_PER_RANDOM_LINES: usize = 100;
+const COVEXT_DRIVE_SIZE: u64 = 16777216; // 16MB
+const COVEXT_CMD: &str =
+    "(mount -t debugfs none /sys/kernel/debug; /bin/gcov_gather_on_test.sh /dev/vda)";
+const GCOV_TOOL: &str = "gcov-tool";
 
 pub struct GenericCrashImageGenerator {
     vm_config_path: PathBuf,
     vm_config: config::Config,
     test_config: Test,
     output_dir: PathBuf,
+    cov_dir: Option<PathBuf>,
     generator_config: CrashImageGenerator,
     failure_point_tree: FailurePointTree,
     log: File,
@@ -237,6 +247,7 @@ impl GenericCrashImageGenerator {
         vm_config_path: PathBuf,
         test_config_path: PathBuf,
         mut output_dir: PathBuf,
+        cov_dir: Option<PathBuf>,
         generator_config: CrashImageGenerator,
         fail_recovery_silent: bool,
         generate_stacktrace: bool,
@@ -281,6 +292,7 @@ impl GenericCrashImageGenerator {
         let recovery_traces_dir = output_dir.join("recovery_traces");
         let crash_image_states_dir = output_dir.join("crash_image_states");
         let semantic_states_dir = output_dir.join("semantic_states");
+        let gcov_dir = output_dir.join("gcov");
         let log_file = output_dir.join("trace2img.log");
 
         // Cleanup individual Steps
@@ -288,6 +300,7 @@ impl GenericCrashImageGenerator {
             check_and_remove_file(&img).context("failed to clean up img.qcow2")?;
             check_and_remove_file(&final_img).context("failed to clean up final.img")?;
             check_and_remove_file(&trace_bin).context("failed to clean up trace.bin")?;
+            check_and_remove_dir(&gcov_dir).context("failed to clean up gcov directory")?;
         }
         if rerun_config.crash_image {
             if !trace_bin.exists() && !rerun_config.trace {
@@ -305,20 +318,28 @@ impl GenericCrashImageGenerator {
                 .context("failed to clean up semantic_states directory")?;
         }
 
-        let crash_images: HashMap<CrashImageHash, CrashImage> = if rerun_config.semantic_state && !rerun_config.crash_image {
-            let crash_images_index = output_dir.join("crash_images").join("index.yaml");
-            if !crash_images_index.exists() {
-                bail!("No crash images found. Aborting!");
+        if !rerun_config.full {
+            if cov_dir.is_some() {
+                check_and_remove_dir(&cov_dir.clone().unwrap())
+                    .context("failed to clean up cov directory")?;
             }
-            let index_file =
-                File::open(crash_images_index).expect("Unable to read crash images index file");
-            // read the whole file
-            let images = serde_yaml::from_reader(&index_file)
-                .expect("Unable to parse crash images index file");
-            images
-        } else {
-            HashMap::new()
-        };
+        }
+
+        let crash_images: HashMap<CrashImageHash, CrashImage> =
+            if rerun_config.semantic_state && !rerun_config.crash_image {
+                let crash_images_index = output_dir.join("crash_images").join("index.yaml");
+                if !crash_images_index.exists() {
+                    bail!("No crash images found. Aborting!");
+                }
+                let index_file =
+                    File::open(crash_images_index).expect("Unable to read crash images index file");
+                // read the whole file
+                let images = serde_yaml::from_reader(&index_file)
+                    .expect("Unable to parse crash images index file");
+                images
+            } else {
+                HashMap::new()
+            };
 
         check_and_create_dir(&crash_images_dir)
             .context("could not create crash_images directory")?;
@@ -331,6 +352,13 @@ impl GenericCrashImageGenerator {
 
         check_and_remove_file(&log_file).context("could not delete existing trace2img.log")?;
         let log = File::create(log_file).context("could not create trace2img.log")?;
+
+        check_and_create_dir(&gcov_dir).context("could not create gcov directory")?;
+
+        if cov_dir.is_some() {
+            check_and_create_dir(&cov_dir.clone().unwrap())
+                .context("failed to clean up cov directory")?;
+        }
 
         // create a base image for snapshots
         if !img.exists() {
@@ -356,6 +384,7 @@ impl GenericCrashImageGenerator {
             vm_config,
             test_config,
             output_dir,
+            cov_dir,
             generator_config,
             failure_point_tree: FailurePointTree::new(),
             log,
@@ -376,26 +405,85 @@ impl GenericCrashImageGenerator {
         self.output_dir.clone()
     }
 
+    pub fn pmem_file(&self) -> Option<&str> {
+        match &self.test_config.load_pmem {
+            None => self.vm_config.vm.load_pmem.as_deref(),
+            Some(file) => Some(file),
+        }
+    }
+
+    pub fn create_covext_cmd(&self) -> Result<(Option<TempDir>, &str)> {
+        if self.cov_dir.is_none() {
+            return Ok((None, ""));
+        }
+
+        let tmp_dir = TempDir::new("vinter-gcov")?;
+
+        let drive_file = File::create(Self::covext_drive(&tmp_dir))?;
+        drive_file.set_len(COVEXT_DRIVE_SIZE)?;
+
+        Ok((Some(tmp_dir), COVEXT_CMD))
+    }
+
+    pub fn covext_drive(tmp_dir: &TempDir) -> PathBuf {
+        tmp_dir.path().join("drive.tar")
+    }
+
+    pub fn finish_covext(&self, tmp_dir: Option<TempDir>) -> Result<()> {
+        match tmp_dir {
+            None => Ok(()),
+            Some(dir) => {
+                let status = Command::new("tar")
+                    .current_dir(&dir)
+                    .arg("xf")
+                    .arg(Self::covext_drive(&dir))
+                    .status()?;
+                if !status.success() {
+                    bail!("failed to extract gcov tar with status {}\n", status);
+                }
+
+                std::fs::remove_file(Self::covext_drive(&dir))?;
+
+                merge_cov(&self.output_dir.join("gcov"), (&dir).path())?;
+
+                Ok(())
+            }
+        }
+    }
+
     /// Start a VM and trace test execution.
     pub fn trace_pre_failure(&mut self) -> Result<()> {
         self.timing_start_trace = Instant::now();
 
-        let cmd = format!("cat /proc/uptime; cat /proc/uptime; cat /proc/uptime; {prefix} && {suffix} && hypercall success; cat /proc/uptime",
+        let (covext_dir, covext_cmd) = self.create_covext_cmd()?;
+
+        let cmd = format!("cat /proc/uptime; cat /proc/uptime; cat /proc/uptime; {prefix} && {suffix} && hypercall success; cat /proc/uptime; {covext}",
             prefix = self.vm_config.commands.get("trace_cmd_prefix").ok_or_else(|| anyhow!("missing trace_cmd_prefix in VM configuration"))?,
-            suffix = self.test_config.trace_cmd_suffix);
+            suffix = self.test_config.trace_cmd_suffix, covext = covext_cmd);
         let metadata_arg = if self.stacktrace {
             Vec::from(["--metadata", "kernel_stacktrace"])
         } else {
             Vec::new()
         };
-        let status = trace_command()?
+        let mut procbuild = trace_command()?;
+        procbuild
             .arg("--qcow")
             .arg(self.output_dir.join("img.qcow2"))
             .arg("--trace")
             .arg(self.trace_path())
             .args(["--trace-what", "write,fence,flush,hypercall"])
             .arg("--run")
-            .arg(cmd)
+            .arg(cmd);
+
+        if let Some(dir) = &covext_dir {
+            procbuild.arg("--disk").arg(Self::covext_drive(&dir));
+        }
+
+        if let Some(file) = self.pmem_file() {
+            procbuild.arg("--load-pmem").arg(&file);
+        }
+
+        let status = procbuild
             .arg("--save-pmem")
             .arg(self.output_dir.join("final.img"))
             .arg(&self.vm_config_path)
@@ -406,35 +494,50 @@ impl GenericCrashImageGenerator {
         if !status.success() {
             bail!("pre-failure tracing failed with status {}", status);
         }
+
+        self.finish_covext(covext_dir)?;
         Ok(())
     }
 
     /// Trace recovery of a crash image, for use in the cross-failure heuristic.
     pub fn trace_recovery(&self, crash_img_hash: &CrashImageHash) -> Result<PathBuf> {
+        let (covext_dir, covext_cmd) = self.create_covext_cmd()?;
+
         let cmd = self
             .vm_config
             .commands
             .get("recovery_cmd")
             .ok_or_else(|| anyhow!("missing recovery_cmd in VM configuration"))?;
+        let full_cmd = format!("{}; {}", cmd, covext_cmd);
         let path = self.recovery_trace_path(crash_img_hash);
-        let status = trace_command()?
+        let mut procbuild = trace_command()?;
+        procbuild
             .arg("--qcow")
             .arg(self.output_dir.join("img.qcow2"))
-            .args(["--load-snapshot", "boot"])
             .arg("--load-pmem")
             .arg(self.crash_image_path(crash_img_hash))
             .arg("--trace")
-            .arg(&path)
+            .arg(&path);
+
+        if let Some(dir) = &covext_dir {
+            procbuild.arg("--disk").arg(Self::covext_drive(dir));
+        } else {
+            procbuild.args(["--load-snapshot", "boot"]);
+        }
+
+        let status = procbuild
             .args(["--trace-what", "read,hypercall"])
             .arg("--run")
-            .arg(cmd)
+            .arg(full_cmd)
             .arg(&self.vm_config_path)
             .stdout(self.log.try_clone()?)
             .stderr(self.log.try_clone()?)
             .status()?;
+
         if !status.success() {
             bail!("pre-failure tracing failed with status {}", status);
         }
+        self.finish_covext(covext_dir)?;
         Ok(path)
     }
 
@@ -478,22 +581,25 @@ impl GenericCrashImageGenerator {
         &self,
         crash_img: &CrashImage,
         qcow: &std::path::Path,
-    ) -> Result<(PathBuf, PathBuf, std::process::Child)> {
+    ) -> Result<(PathBuf, PathBuf, std::process::Child, Option<TempDir>)> {
+        let (covext_dir, covext_cmd) = self.create_covext_cmd()?;
+
         let cmd = format!(
-            "{prefix} && {suffix} && hypercall success",
+            "{prefix} && {suffix} && hypercall success; {covext}",
             prefix = self
                 .vm_config
                 .commands
                 .get("dump_cmd_prefix")
                 .ok_or_else(|| anyhow!("missing dump_cmd_prefix in VM configuration"))?,
-            suffix = self.test_config.dump_cmd_suffix
+            suffix = self.test_config.dump_cmd_suffix,
+            covext = covext_cmd
         );
         let cmd_output_path = self.crash_image_state_path(&crash_img.hash, "state.txt");
         let trace_path = self.crash_image_state_path(&crash_img.hash, "trace.bin");
-        let child = trace_command()?
+        let mut procbuild = trace_command()?;
+        procbuild
             .arg("--qcow")
             .arg(qcow)
-            .args(["--load-snapshot", "boot"])
             .arg("--load-pmem")
             .arg(self.crash_image_path(&crash_img.hash))
             .arg("--trace")
@@ -502,12 +608,20 @@ impl GenericCrashImageGenerator {
             .arg("--run")
             .arg(cmd)
             .arg("--cmd-output")
-            .arg(&cmd_output_path)
+            .arg(&cmd_output_path);
+
+        if let Some(dir) = &covext_dir {
+            procbuild.arg("--disk").arg(Self::covext_drive(&dir));
+        } else {
+            procbuild.args(["--load-snapshot", "boot"]);
+        }
+
+        let child = procbuild
             .arg(&self.vm_config_path)
             .stdout(self.log.try_clone()?)
             .stderr(self.log.try_clone()?)
             .spawn()?;
-        return Ok((cmd_output_path, trace_path, child));
+        return Ok((cmd_output_path, trace_path, child, covext_dir));
     }
 
     fn insert_crash_image(
@@ -799,10 +913,18 @@ impl GenericCrashImageGenerator {
                 || checkpoint_range.as_ref().unwrap().contains(&checkpoint_id)
         };
 
+        let mut orig_img = None;
+        let orig_str;
+        if self.pmem_file().is_some() {
+            orig_str = self.pmem_file().clone().unwrap();
+            orig_img = Some(File::open(&orig_str)?);
+        }
+
         // unwrap: PMEM size will always fit in u64/usize
-        let image = MemoryImageMmap::new_in(
+        let image = MemoryImageMmap::new_from_orig(
             &self.output_dir,
             self.vm_config.vm.pmem_len.try_into().unwrap(),
+            orig_img,
         )?;
         let mem = X86PersistentMemory::new(
             image,
@@ -901,30 +1023,40 @@ impl GenericCrashImageGenerator {
     }
 
     /// Extract the semantic state of each crash image.
-    pub fn extract_semantic_states(&mut self) -> Result<()> {
+    pub async fn extract_semantic_states(
+        &mut self,
+        pool: &ThreadPool,
+        poolguard: &Arc<Semaphore>,
+    ) -> Result<()> {
         self.timing_start_semantic_state_generation = Instant::now();
 
-        let pool = ThreadPool::new(32); // TODO determine this value somehow
         let (tx, rx) = channel();
 
         let mut states = HashMap::new();
         for (image_hash, image) in &self.crash_images {
             let tx = tx.clone();
             let tmpimg = create_tmp_image(self.output_dir.join("img.qcow2"))?;
+            let localguard = poolguard.clone();
+            let permit = localguard.acquire_owned().await.unwrap();
             let handle = self.run_state_extractor(image, tmpimg.path());
             let tmp = image_hash.clone();
-            pool.execute(move || {
-                let state: Result<SemanticState> = finish_state_extractor(handle, tmpimg);
+            pool.spawn_ok(async move {
+                let out: Result<(SemanticState, Option<TempDir>)> =
+                    finish_state_extractor(handle, tmpimg);
 
-                tx.send((tmp, state)).expect("failed!");
+                tx.send((tmp, out)).expect("failed!");
+                drop(permit);
             });
         }
 
-        for (image_hash, state) in rx.iter().take(self.crash_images.len()) {
-            let real_state = state?;
+        for (image_hash, out) in rx.iter().take(self.crash_images.len()) {
+            let (state, covext) = out?;
+
+            self.finish_covext(covext)?;
+
             states
-                .entry(real_state.hash)
-                .or_insert(real_state)
+                .entry(state.hash)
+                .or_insert(state)
                 .originating_images
                 .push(image_hash);
         }
@@ -964,6 +1096,17 @@ impl GenericCrashImageGenerator {
     pub fn get_timing_end_semantic_state_generation(&self) -> Instant {
         self.timing_end_semantic_state_generation
     }
+
+    pub fn merge_cov_files(&self) -> Result<()> {
+        match &self.cov_dir {
+            None => Ok(()),
+            Some(dir) => {
+                merge_cov(dir, &self.output_dir.join("gcov"))?;
+
+                Ok(())
+            }
+        }
+    }
 }
 
 fn create_tmp_image(from: PathBuf) -> Result<tempfile::NamedTempFile> {
@@ -973,10 +1116,10 @@ fn create_tmp_image(from: PathBuf) -> Result<tempfile::NamedTempFile> {
 }
 
 fn finish_state_extractor(
-    data: Result<(PathBuf, PathBuf, std::process::Child)>,
+    data: Result<(PathBuf, PathBuf, std::process::Child, Option<TempDir>)>,
     tmpimg: tempfile::NamedTempFile,
-) -> Result<SemanticState> {
-    let (cmd_output_path, trace_path, mut child) = data?;
+) -> Result<(SemanticState, Option<TempDir>)> {
+    let (cmd_output_path, trace_path, mut child, covext) = data?;
 
     let status = child.wait()?;
     tmpimg.close()?;
@@ -998,10 +1141,50 @@ fn finish_state_extractor(
             _ => {}
         }
     }
-    Ok(SemanticState {
-        hash: SemanticStateHash::new(hasher.finalize()),
-        successful,
-        // note: creating an empty Vec does not allocate
-        originating_images: Vec::new(),
-    })
+    Ok((
+        SemanticState {
+            hash: SemanticStateHash::new(hasher.finalize()),
+            successful,
+            // note: creating an empty Vec does not allocate
+            originating_images: Vec::new(),
+        },
+        covext,
+    ))
+}
+
+pub fn cmd_cpy(from: &Path, to: &Path) -> Result<()> {
+    if !Command::new("cp")
+        .arg("-T")
+        .arg("-r")
+        .arg(from)
+        .arg(to)
+        .status()?
+        .success()
+    {
+        bail!("Failed to move file!");
+    }
+
+    Ok(())
+}
+
+pub fn merge_cov(dest: &Path, other: &Path) -> Result<()> {
+    if dest.read_dir().unwrap().next().is_none() {
+        cmd_cpy(other, dest)?;
+
+        return Ok(());
+    }
+
+    let status = Command::new(GCOV_TOOL)
+        .arg("merge")
+        .arg("-o")
+        .arg(dest)
+        .arg(other)
+        .arg(dest)
+        .status()?;
+
+    if !status.success() {
+        bail!("gcov-tool failed: {}\n", status);
+    }
+    // merge gcna files in dest with other via gcov-tool
+    Ok(())
 }

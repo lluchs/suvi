@@ -20,6 +20,7 @@ Short overview over the main components of Vinter:
   * `fs-dump/`: State extraction program for file systems.
   * `linux/`: Source code and binaries of the Linux kernels we test.
 * `panda/`: The underlying hypervisor based on QEMU.
+* `aged_images/`: Source to build aged_images to be used in tests
 
 ## Setup
 

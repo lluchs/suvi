@@ -25,4 +25,8 @@ linux-raw-sys = { version = "0.6.4", default-features = false, features = ["ioct
 serde = { version = "1.0", features = ["derive"] }
 serde_yaml = "0.9"                                
 serde_json = "1.0.114"
-threadpool = "1.8.1"
+num_cpus = "1.16.0"
+tokio = {version = "1.37.0", features = ["full"]}
+futures-lite = "2.3.0"
+tempdir = "0.3.7"
+futures-executor = {version = "0.3.30", features = ["thread-pool"]}
