@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Error};
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use anyhow::{anyhow, bail, Context, Result};
 use itertools::Itertools;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use vinter_common::fptree::FailurePointTree;
 use vinter_common::trace::{self, TraceEntry};
@@ -101,6 +101,13 @@ pub enum CrashImageGenerator {
     FailurePointTree,
 }
 
+pub enum PartialRerunType {
+    Full,
+    Trace,
+    CrashImage,
+    SemanticState,
+}
+
 impl std::fmt::Display for CrashImageGenerator {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
@@ -111,7 +118,7 @@ impl std::fmt::Display for CrashImageGenerator {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum CrashPersistenceType {
     /// We always create an image at a checkpoint, even if there are no writes.
     NoWrites,
@@ -127,7 +134,7 @@ pub enum CrashPersistenceType {
     },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct CrashMetadata {
     pub fence_id: usize,
     /// -1 is before the first checkpoint
@@ -135,25 +142,32 @@ pub struct CrashMetadata {
     pub persistence_type: CrashPersistenceType,
 }
 
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
-pub struct SemanticStateHash(blake3::Hash);
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
-pub struct CrashImageHash(blake3::Hash);
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy, Serialize, Deserialize)]
+pub struct SemanticStateHash(#[serde(with = "hash_format")] blake3::Hash);
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy, Serialize, Deserialize)]
 
-macro_rules! impl_serialize_hash {
-    ($t: ty) => {
-        impl Serialize for $t {
-            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-            where
-                S: Serializer,
-            {
-                serializer.serialize_str(&self.0.to_hex())
-            }
-        }
-    };
+pub struct CrashImageHash(#[serde(with = "hash_format")] blake3::Hash);
+
+mod hash_format {
+    use anyhow::Context;
+    use blake3::Hash;
+    use serde::{self, Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(hash: &blake3::Hash, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(&hash.to_hex())
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<blake3::Hash, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let s = String::deserialize(deserializer)?;
+        Ok(Hash::from_hex(&s).context("failed to parse Hash").unwrap())
+    }
 }
-impl_serialize_hash!(SemanticStateHash);
-impl_serialize_hash!(CrashImageHash);
 
 #[derive(Debug, Serialize)]
 pub struct SemanticState {
@@ -163,7 +177,7 @@ pub struct SemanticState {
 }
 
 /// Did we use a crash image for a heuristic?
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum HeuristicState {
     /// No, the crash image was not considered (only fully-persisted crash images are used for the heuristic).
     NotConsidered,
@@ -178,7 +192,7 @@ pub enum HeuristicState {
 }
 
 /// Describes a crash image and all CrashMetadata that have been discovered to lead to this crash image.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct CrashImage {
     pub hash: CrashImageHash,
     pub heuristic: HeuristicState,
@@ -260,6 +274,46 @@ pub struct GenericCrashImageGenerator {
     timing_end_semantic_state_generation: Instant,
 }
 
+fn check_and_create_dir(path: &PathBuf) -> Result<(), Error> {
+    if path.exists() {
+        Ok(())
+    } else {
+        std::fs::create_dir(path)
+    }
+}
+
+fn check_and_create_dir_all(path: &PathBuf) -> Result<(), Error> {
+    if path.exists() {
+        Ok(())
+    } else {
+        std::fs::create_dir_all(path)
+    }
+}
+
+fn check_and_copy(from: &PathBuf, to: PathBuf) -> Result<u64, Error> {
+    if to.exists() {
+        Ok(0)
+    } else {
+        std::fs::copy(from, to)
+    }
+}
+
+fn check_and_remove_file(path: &PathBuf) -> Result<(), Error> {
+    if path.exists() {
+        std::fs::remove_file(path)
+    } else {
+        Ok(())
+    }
+}
+
+fn check_and_remove_dir(path: &PathBuf) -> Result<(), Error> {
+    if path.exists() {
+        std::fs::remove_dir_all(path)
+    } else {
+        Ok(())
+    }
+}
+
 impl GenericCrashImageGenerator {
     pub fn new(
         vm_config_path: PathBuf,
@@ -268,6 +322,7 @@ impl GenericCrashImageGenerator {
         generator_config: CrashImageGenerator,
         fail_recovery_silent: bool,
         generate_stacktrace: bool,
+        rerun_type: PartialRerunType,
     ) -> Result<Self> {
         let vm_config: config::Config = {
             let f = File::open(&vm_config_path).context("could not open VM config file")?;
@@ -286,39 +341,96 @@ impl GenericCrashImageGenerator {
             .file_stem()
             .ok_or_else(|| anyhow!("invalid test config file name"))?;
         output_dir.push(test_name);
-        if output_dir.exists() {
+        if output_dir.exists() && matches!(rerun_type, PartialRerunType::Full) {
             bail!("output directory {} already exists", output_dir.display());
         }
-        std::fs::create_dir_all(&output_dir).context("could not create output directory")?;
-        std::fs::copy(
+        check_and_create_dir_all(&output_dir).context("could not create output directory")?;
+        check_and_copy(
             &vm_config_path,
             output_dir.join(concat_osstr(vm_name, ".yaml")),
         )
         .context("could not copy VM config file")?;
-        std::fs::copy(
+        check_and_copy(
             &test_config_path,
             output_dir.join(concat_osstr(test_name, ".yaml")),
         )
         .context("could not copy test config file")?;
-        std::fs::create_dir(output_dir.join("crash_images"))
+
+        let img = output_dir.join("img.qcow2");
+        let final_img = output_dir.join("final.img");
+        let trace_bin = output_dir.join("trace.bin");
+        let crash_images_dir = output_dir.join("crash_images");
+        let recovery_traces_dir = output_dir.join("recovery_traces");
+        let crash_image_states_dir = output_dir.join("crash_image_states");
+        let semantic_states_dir = output_dir.join("semantic_states");
+        let log_file = output_dir.join("trace2img.log");
+
+        // Cleanup individual Steps
+        match rerun_type {
+            PartialRerunType::Trace => {
+                check_and_remove_file(&img).context("failed to clean up img.qcow2")?;
+                check_and_remove_file(&final_img).context("failed to clean up final.img")?;
+                check_and_remove_file(&trace_bin).context("failed to clean up trace.bin")?;
+            }
+            PartialRerunType::CrashImage => {
+                if !trace_bin.exists() {
+                    bail!("No trace.bin found. Aborting!");
+                }
+                check_and_remove_dir(&crash_images_dir)
+                    .context("failed to clean up crash_images directory")?;
+                check_and_remove_dir(&recovery_traces_dir)
+                    .context("failed to clean up recovery_traces directory")?;
+            }
+            PartialRerunType::SemanticState => {
+                check_and_remove_dir(&crash_image_states_dir)
+                    .context("failed to clean up crash_image_states directory")?;
+                check_and_remove_dir(&semantic_states_dir)
+                    .context("failed to clean up semantic_states directory")?;
+            }
+            PartialRerunType::Full => {
+                // No Cleanup required, as we bail previously if the folder would exist already
+            }
+        }
+
+        let crash_images: HashMap<CrashImageHash, CrashImage> =
+            if matches!(rerun_type, PartialRerunType::SemanticState) {
+                let crash_images_index = output_dir.join("crash_images").join("index.yaml");
+                if !crash_images_index.exists() {
+                    bail!("No crash images found. Aborting!");
+                }
+                let index_file =
+                    File::open(crash_images_index).expect("Unable to read crash images index file");
+                // read the whole file
+                let images = serde_yaml::from_reader(&index_file)
+                    .expect("Unable to parse crash images index file");
+                images
+            } else {
+                HashMap::new()
+            };
+
+        check_and_create_dir(&crash_images_dir)
             .context("could not create crash_images directory")?;
-        std::fs::create_dir(output_dir.join("crash_image_states"))
-            .context("could not create crash_image_states directory")?;
-        std::fs::create_dir(output_dir.join("recovery_traces"))
+        check_and_create_dir(&recovery_traces_dir)
             .context("could not create recovery_traces directory")?;
-        std::fs::create_dir(output_dir.join("semantic_states"))
+        check_and_create_dir(&crash_image_states_dir)
+            .context("could not create crash_image_states directory")?;
+        check_and_create_dir(&semantic_states_dir)
             .context("could not create semantic_states directory")?;
-        let log = File::create(output_dir.join("trace2img.log"))
-            .context("could not create trace2img.log")?;
+
+        check_and_remove_file(&log_file).context("could not delete existing trace2img.log")?;
+        let log = File::create(log_file).context("could not create trace2img.log")?;
+
         // create a base image for snapshots
-        let status = Command::new("qemu-img")
-            .args(["create", "-f", "qcow2"])
-            .arg(output_dir.join("img.qcow2").as_os_str())
-            .arg("1G")
-            .stdout(log.try_clone()?)
-            .status()?;
-        if !status.success() {
-            bail!("qemu-img failed with status {}", status);
+        if !img.exists() {
+            let status = Command::new("qemu-img")
+                .args(["create", "-f", "qcow2"])
+                .arg(img.as_os_str())
+                .arg("1G")
+                .stdout(log.try_clone()?)
+                .status()?;
+            if !status.success() {
+                bail!("qemu-img failed with status {}", status);
+            }
         }
 
         let stacktrace = if matches!(generator_config, CrashImageGenerator::FailurePointTree) {
@@ -336,7 +448,7 @@ impl GenericCrashImageGenerator {
             failure_point_tree: FailurePointTree::new(),
             log,
             rng: fastrand::Rng::with_seed(1633634632),
-            crash_images: HashMap::new(),
+            crash_images,
             semantic_states: HashMap::new(),
             fail_recovery_silent,
             failed_recovery_count: 0,
@@ -528,6 +640,10 @@ impl GenericCrashImageGenerator {
         if let CrashImageGenerator::FailurePointTree = self.generator_config {
             match callstack_option {
                 Some(callstack) => {
+                    // Check and bail our trace has no callstack at all
+                    if callstack.len() == 0 {
+                        bail!("trace.bin does not contain a stacktrace. Aborting!");
+                    }
                     // give the stack a common root (0)
                     let zero_vec = FailurePointTree::get_zero_vec(callstack);
                     if !self.failure_point_tree.add(&zero_vec, zero_vec.len()) {

@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{BufReader, Write};
 use std::path::PathBuf;
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -10,7 +11,7 @@ use vinter_common::Mmss;
 
 use vinter_trace2img::{
     CrashImageGenerator, GenericCrashImageGenerator, LineGranularity, MemoryImage, MemoryImageMmap,
-    MemoryReplayer, X86PersistentMemory,
+    MemoryReplayer, PartialRerunType, X86PersistentMemory,
 };
 
 #[derive(Parser)]
@@ -61,6 +62,15 @@ enum Commands {
         #[clap(short, long)]
         /// Store the kernel stacktrace in the trace. Default: true when using trace analysis or the FPT heuristic, false otherwise
         kernel_stacktrace: bool,
+        #[clap(long)]
+        /// Only run the trace generation step.
+        trace_only: bool,
+        #[clap(long)]
+        /// Only run the crash image generation step.
+        crashimage_only: bool,
+        #[clap(long)]
+        /// Only run the semantic state extraction step.
+        semanticstate_only: bool,
     },
 }
 
@@ -114,7 +124,28 @@ fn main() -> Result<()> {
             json,
             verbose,
             kernel_stacktrace,
+            trace_only,
+            crashimage_only,
+            semanticstate_only,
         } => {
+            // if no flag is set, we run the full analysis. Enable all steps.
+            let (run_trace, run_crashimage, run_semanticstate) =
+                if !trace_only && !crashimage_only && !semanticstate_only {
+                    (true, true, true)
+                } else {
+                    (trace_only, crashimage_only, semanticstate_only)
+                };
+
+            let rerun_type = if trace_only {
+                PartialRerunType::Trace
+            } else if crashimage_only {
+                PartialRerunType::CrashImage
+            } else if semanticstate_only {
+                PartialRerunType::SemanticState
+            } else {
+                PartialRerunType::Full
+            };
+
             let mut gen_config = CrashImageGenerator::Heuristic;
             let mut fences_log_text = "fences";
             if let Some(gen) = generator {
@@ -164,29 +195,47 @@ fn main() -> Result<()> {
                 gen_config,
                 json,
                 kernel_stacktrace,
+                rerun_type,
             )?;
 
-            if !json {
-                println!("Tracing command...");
+            if run_trace {
+                if !json {
+                    println!("Tracing command...");
+                }
+                gen.trace_pre_failure()
+                    .context("pre-failure tracing failed")?;
+                if !json {
+                    println!("Pre-failure trace finished.");
+                }
             }
-            gen.trace_pre_failure()
-                .context("pre-failure tracing failed")?;
-            if !json {
-                println!("Pre-failure trace finished. Replaying trace...");
-            }
-            let fences_with_writes = gen.replay().context("replay failed")?;
 
-            if !json {
-                println!(
-                    "Replay finished. {} {} with writes, {} crash images",
-                    fences_with_writes,
-                    fences_log_text,
-                    gen.crash_images.len()
-                );
-                println!("Extracing semantic states...");
+            let mut fences_with_writes = 0;
+
+            if run_crashimage {
+                if !json {
+                    println!("Replaying trace...");
+                }
+                fences_with_writes = gen.replay().context("replay failed")?;
+
+                if !json {
+                    println!(
+                        "Replay finished. {} {} with writes, {} crash images",
+                        fences_with_writes,
+                        fences_log_text,
+                        gen.crash_images.len()
+                    );
+                }
             }
-            gen.extract_semantic_states()
-                .context("semantic state extraction failed")?;
+
+            if run_semanticstate {
+                if !json {
+                    println!("Extracing semantic states...");
+                }
+                gen.extract_semantic_states()
+                    .context("semantic state extraction failed")?;
+            }
+
+            let now = Instant::now();
 
             let json_data = JSONData {
                 vm,
@@ -196,22 +245,25 @@ fn main() -> Result<()> {
                 crash_images: gen.crash_images.len(),
                 semantic_states: gen.semantic_states.len(),
                 failed_recoveries: gen.get_failed_recovery_count(),
-                trace_ms: gen
-                    .get_timing_start_crash_image_generation()
-                    .duration_since(gen.get_timing_trace())
-                    .as_millis(),
-                crash_image_ms: gen
-                    .get_timing_start_semantic_state_generation()
-                    .duration_since(gen.get_timing_start_crash_image_generation())
-                    .as_millis(),
+                trace_ms: if trace_only {
+                    now
+                } else {
+                    gen.get_timing_start_crash_image_generation()
+                }
+                .duration_since(gen.get_timing_trace())
+                .as_millis(),
+                crash_image_ms: if crashimage_only {
+                    now
+                } else {
+                    gen.get_timing_start_semantic_state_generation()
+                }
+                .duration_since(gen.get_timing_start_crash_image_generation())
+                .as_millis(),
                 semantic_state_ms: gen
                     .get_timing_end_semantic_state_generation()
                     .duration_since(gen.get_timing_start_semantic_state_generation())
                     .as_millis(),
-                total_ms: gen
-                    .get_timing_end_semantic_state_generation()
-                    .duration_since(gen.get_timing_trace())
-                    .as_millis(),
+                total_ms: now.duration_since(gen.get_timing_trace()).as_millis(),
             };
 
             let output_file = File::create(gen.get_output_dir().join("output.yaml"))?;
