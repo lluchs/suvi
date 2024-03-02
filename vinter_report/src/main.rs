@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use vinter_common::Mmss;
 
+use vinter_report::ResultAnalyzer;
 use vinter_report::TraceAnalyzer;
 
 #[derive(Parser)]
@@ -60,6 +61,18 @@ enum Commands {
 
         #[clap(short, long)]
         /// Show all trace_entry information
+        verbose: bool,
+    },
+    // Analyze a given Test result
+    Analyze {
+        /// Path to the test results (from vinter_trace)
+        #[clap(parse(from_os_str))]
+        results: PathBuf,
+        #[clap(long)]
+        /// print diffs for potentially invalid states
+        diff: bool,
+        #[clap(short, long)]
+        /// enable extra output
         verbose: bool,
     },
 }
@@ -125,6 +138,15 @@ fn main() -> Result<()> {
                 let serialized_json = serde_json::to_string(&ta_data).unwrap();
                 println!("{}", serialized_json);
             }
+        }
+
+        Commands::Analyze {
+            results,
+            diff,
+            verbose,
+        } => {
+            let ra = ResultAnalyzer::new();
+            ra.analyze(results, diff, verbose)?;
         }
     }
     Ok(())

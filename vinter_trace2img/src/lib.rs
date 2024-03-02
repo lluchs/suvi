@@ -10,10 +10,13 @@ use std::time::Instant;
 
 use anyhow::{anyhow, bail, Context, Result};
 use itertools::Itertools;
-use serde::{Deserialize, Serialize};
 
 use vinter_common::fptree::FailurePointTree;
 use vinter_common::trace::{self, TraceEntry};
+use vinter_common::{
+    CrashImage, CrashImageHash, CrashMetadata, CrashPersistenceType, HeuristicState, SemanticState,
+    SemanticStateHash, Test
+};
 
 mod image;
 mod set;
@@ -118,97 +121,6 @@ impl std::fmt::Display for CrashImageGenerator {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub enum CrashPersistenceType {
-    /// We always create an image at a checkpoint, even if there are no writes.
-    NoWrites,
-    /// Image with no pending writes persisted.
-    NothingPersisted,
-    /// Image with all pending writes persisted.
-    FullyPersisted { dirty_lines: Vec<usize> },
-    /// Image with a subset of all writes persisted.
-    StrictSubsetPersisted {
-        strict_subset_lines: Vec<usize>,
-        partial_write_indices: Vec<usize>,
-        dirty_lines: Vec<usize>,
-    },
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct CrashMetadata {
-    pub fence_id: usize,
-    /// -1 is before the first checkpoint
-    pub checkpoint_id: isize,
-    pub persistence_type: CrashPersistenceType,
-}
-
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy, Serialize, Deserialize)]
-pub struct SemanticStateHash(#[serde(with = "hash_format")] blake3::Hash);
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy, Serialize, Deserialize)]
-
-pub struct CrashImageHash(#[serde(with = "hash_format")] blake3::Hash);
-
-mod hash_format {
-    use anyhow::Context;
-    use blake3::Hash;
-    use serde::{self, Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S>(hash: &blake3::Hash, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&hash.to_hex())
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<blake3::Hash, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let s = String::deserialize(deserializer)?;
-        Ok(Hash::from_hex(&s).context("failed to parse Hash").unwrap())
-    }
-}
-
-#[derive(Debug, Serialize)]
-pub struct SemanticState {
-    pub hash: SemanticStateHash,
-    pub successful: bool,
-    pub originating_images: Vec<CrashImageHash>,
-}
-
-/// Did we use a crash image for a heuristic?
-#[derive(Debug, Serialize, Deserialize)]
-pub enum HeuristicState {
-    /// No, the crash image was not considered (only fully-persisted crash images are used for the heuristic).
-    NotConsidered,
-    /// Yes, we applied the heuristic and traced the post-recovery code.
-    HeuristicApplied {
-        heuristic_images: Vec<CrashImageHash>,
-        modified_lines: usize,
-        read_lines: usize,
-    },
-    /// Heuristic was disabled, we used a subset of all modified lines.
-    AllConsidered { modified_lines: usize },
-}
-
-/// Describes a crash image and all CrashMetadata that have been discovered to lead to this crash image.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct CrashImage {
-    pub hash: CrashImageHash,
-    pub heuristic: HeuristicState,
-    pub originating_crashes: Vec<CrashMetadata>,
-}
-
-impl CrashImage {
-    pub fn new(hash: CrashImageHash) -> CrashImage {
-        CrashImage {
-            hash,
-            heuristic: HeuristicState::NotConsidered,
-            originating_crashes: Vec::new(),
-        }
-    }
-}
-
 /// Tries to find a file with the given name adjacent to our executable.
 fn adjacent_file(name: &OsStr) -> Option<PathBuf> {
     let current_exe = std::env::current_exe().ok()?;
@@ -255,7 +167,7 @@ const MAX_PARTIAL_FLUSHES_COUNT: usize = 20;
 pub struct GenericCrashImageGenerator {
     vm_config_path: PathBuf,
     vm_config: config::Config,
-    test_config: config::Test,
+    test_config: Test,
     output_dir: PathBuf,
     generator_config: CrashImageGenerator,
     failure_point_tree: FailurePointTree,
@@ -535,14 +447,14 @@ impl GenericCrashImageGenerator {
     fn crash_image_path(&self, hash: &CrashImageHash) -> PathBuf {
         self.output_dir
             .join("crash_images")
-            .join(format!("{}.img", hash.0.to_hex()))
+            .join(format!("{}.img", hash.get_hash().to_hex()))
     }
 
     /// Returns the output path to a post-failure recovery trace.
     fn recovery_trace_path(&self, hash: &CrashImageHash) -> PathBuf {
         self.output_dir
             .join("recovery_traces")
-            .join(format!("{}.bin", hash.0.to_hex()))
+            .join(format!("{}.bin", hash.get_hash().to_hex()))
     }
 
     /// Returns the output path to a semantic state for the given crash image.
@@ -550,14 +462,14 @@ impl GenericCrashImageGenerator {
         // TODO: enum instead of str for ext?
         self.output_dir
             .join("crash_image_states")
-            .join(format!("{}.{}", hash.0.to_hex(), ext))
+            .join(format!("{}.{}", hash.get_hash().to_hex(), ext))
     }
 
     /// Returns the output path to a semantic state, indexed by its own hash.
     fn semantic_state_path(&self, hash: &SemanticStateHash) -> PathBuf {
         self.output_dir
             .join("semantic_states")
-            .join(format!("{}.txt", hash.0.to_hex()))
+            .join(format!("{}.txt", hash.get_hash().to_hex()))
     }
 
     fn run_state_extractor(&self, crash_img: &CrashImage) -> Result<SemanticState> {
@@ -607,7 +519,7 @@ impl GenericCrashImageGenerator {
             }
         }
         Ok(SemanticState {
-            hash: SemanticStateHash(hasher.finalize()),
+            hash: SemanticStateHash::new(hasher.finalize()),
             successful,
             // note: creating an empty Vec does not allocate
             originating_images: Vec::new(),
@@ -624,7 +536,7 @@ impl GenericCrashImageGenerator {
         use std::collections::hash_map::Entry;
         macro_rules! image_entry {
             ($mem:expr) => {{
-                let hash = CrashImageHash($mem.blake3());
+                let hash = CrashImageHash::new($mem.blake3());
                 let path = self.crash_image_path(&hash);
                 match self.crash_images.entry(hash) {
                     Entry::Vacant(e) => {
