@@ -57,7 +57,7 @@ pub fn init_addr2line(vmlinux: &Path) -> Result<addr2line::ObjectContext> {
 pub fn print_frame(a2l: &addr2line::ObjectContext, addr: u64) -> String {
     let mut output = String::new();
     write!(output, "0x{:x} ", addr).unwrap();
-    match a2l.find_frames(addr) {
+    match a2l.find_frames(addr).skip_all_loads() {
         Ok(mut iter) => match iter.next() {
             Ok(Some(frame)) => {
                 if let Some(function) = frame.function {

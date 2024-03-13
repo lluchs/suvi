@@ -12,5 +12,5 @@ vinter_common = { path = "../vinter_common" }
 anyhow = "1.0"
 crossbeam-channel = "0.5"
 lazy_static = "1.4"
-panda-re = "0.33.0"
-iced-x86 = { version = "1.16.0", default-features = false, features = ["std", "decoder"] }
+panda-re = "0.46.2"
+iced-x86 = { version = "1.21.0", default-features = false, features = ["std", "decoder"] }

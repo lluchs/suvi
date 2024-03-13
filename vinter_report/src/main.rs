@@ -21,11 +21,11 @@ enum Commands {
     /// Read a binary trace file and print a textual representation.
     ReadTrace {
         /// trace file to process (from vinter_trace)
-        #[clap(parse(from_os_str))]
+        #[clap(value_parser)]
         trace: PathBuf,
 
         /// vmlinux file to resolve kernel symbols
-        #[clap(long, parse(from_os_str))]
+        #[clap(long, value_parser)]
         vmlinux: Option<PathBuf>,
 
         /// how many entries to skip
@@ -44,15 +44,15 @@ enum Commands {
     // Analyze a given Trace file
     AnalyzeTrace {
         /// trace file to process (from vinter_trace)
-        #[clap(parse(from_os_str))]
+        #[clap(value_parser)]
         trace: PathBuf,
 
         /// Path to output directory. Default STDOUT
-        #[clap(long, parse(from_os_str))]
+        #[clap(long, value_parser)]
         output_dir: Option<PathBuf>,
 
         /// vmlinux file to resolve kernel symbols
-        #[clap(long, parse(from_os_str))]
+        #[clap(long, value_parser)]
         vmlinux: Option<PathBuf>,
 
         #[clap(short, long)]
@@ -66,7 +66,7 @@ enum Commands {
     // Analyze a given Test result
     Analyze {
         /// Path to the test results (from vinter_trace)
-        #[clap(parse(from_os_str))]
+        #[clap(value_parser)]
         results: PathBuf,
         #[clap(long)]
         /// print diffs for potentially invalid states

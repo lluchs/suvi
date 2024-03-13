@@ -32,23 +32,23 @@ enum Commands {
         #[clap(long)]
         include_unpersisted: bool,
         /// trace file to process (from vinter_trace)
-        #[clap(parse(from_os_str))]
+        #[clap(value_parser)]
         trace: PathBuf,
         /// output file for PMEM contents
-        #[clap(parse(from_os_str))]
+        #[clap(value_parser)]
         output: PathBuf,
     },
 
     /// Analyze a program based on a VM definition YAML file.
     Analyze {
         /// Path to VM definition YAML
-        #[clap(parse(from_os_str))]
+        #[clap(value_parser)]
         vm_config: PathBuf,
         /// Path to test definition YAML
-        #[clap(parse(from_os_str))]
+        #[clap(value_parser)]
         test_config: PathBuf,
         /// Path to output directory. Default "."
-        #[clap(long, parse(from_os_str))]
+        #[clap(long, value_parser)]
         output_dir: Option<PathBuf>,
         #[clap(short, long)]
         /// Generator heuristic used to generate crash images. Options: (n)one, (d)efault, (f)pt.

@@ -1,4 +1,5 @@
 [workspace]
+resolver = "2"
 members = [
 	"vinter_common",
 	"vinter_trace",
