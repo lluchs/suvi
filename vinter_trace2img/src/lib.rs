@@ -108,11 +108,12 @@ pub enum CrashImageGenerator {
     FailurePointTree,
 }
 
-pub enum PartialRerunType {
-    Full,
-    Trace,
-    CrashImage,
-    SemanticState,
+#[derive(Copy, Clone)]
+pub struct PartialRerunConfig {
+    pub full: bool,
+    pub trace: bool,
+    pub crash_image: bool,
+    pub semantic_state: bool,
 }
 
 impl std::fmt::Display for CrashImageGenerator {
@@ -239,7 +240,7 @@ impl GenericCrashImageGenerator {
         generator_config: CrashImageGenerator,
         fail_recovery_silent: bool,
         generate_stacktrace: bool,
-        rerun_type: PartialRerunType,
+        rerun_config: PartialRerunConfig,
     ) -> Result<Self> {
         let vm_config: config::Config = {
             let f = File::open(&vm_config_path).context("could not open VM config file")?;
@@ -258,7 +259,7 @@ impl GenericCrashImageGenerator {
             .file_stem()
             .ok_or_else(|| anyhow!("invalid test config file name"))?;
         output_dir.push(test_name);
-        if output_dir.exists() && matches!(rerun_type, PartialRerunType::Full) {
+        if output_dir.exists() && rerun_config.full {
             bail!("output directory {} already exists", output_dir.display());
         }
         check_and_create_dir_all(&output_dir).context("could not create output directory")?;
@@ -283,47 +284,41 @@ impl GenericCrashImageGenerator {
         let log_file = output_dir.join("trace2img.log");
 
         // Cleanup individual Steps
-        match rerun_type {
-            PartialRerunType::Trace => {
-                check_and_remove_file(&img).context("failed to clean up img.qcow2")?;
-                check_and_remove_file(&final_img).context("failed to clean up final.img")?;
-                check_and_remove_file(&trace_bin).context("failed to clean up trace.bin")?;
+        if rerun_config.trace {
+            check_and_remove_file(&img).context("failed to clean up img.qcow2")?;
+            check_and_remove_file(&final_img).context("failed to clean up final.img")?;
+            check_and_remove_file(&trace_bin).context("failed to clean up trace.bin")?;
+        }
+        if rerun_config.crash_image {
+            if !trace_bin.exists() && !rerun_config.trace {
+                bail!("No trace.bin found. Aborting!");
             }
-            PartialRerunType::CrashImage => {
-                if !trace_bin.exists() {
-                    bail!("No trace.bin found. Aborting!");
-                }
-                check_and_remove_dir(&crash_images_dir)
-                    .context("failed to clean up crash_images directory")?;
-                check_and_remove_dir(&recovery_traces_dir)
-                    .context("failed to clean up recovery_traces directory")?;
-            }
-            PartialRerunType::SemanticState => {
-                check_and_remove_dir(&crash_image_states_dir)
-                    .context("failed to clean up crash_image_states directory")?;
-                check_and_remove_dir(&semantic_states_dir)
-                    .context("failed to clean up semantic_states directory")?;
-            }
-            PartialRerunType::Full => {
-                // No Cleanup required, as we bail previously if the folder would exist already
-            }
+            check_and_remove_dir(&crash_images_dir)
+                .context("failed to clean up crash_images directory")?;
+            check_and_remove_dir(&recovery_traces_dir)
+                .context("failed to clean up recovery_traces directory")?;
+        }
+        if rerun_config.semantic_state {
+            check_and_remove_dir(&crash_image_states_dir)
+                .context("failed to clean up crash_image_states directory")?;
+            check_and_remove_dir(&semantic_states_dir)
+                .context("failed to clean up semantic_states directory")?;
         }
 
-        let crash_images: HashMap<CrashImageHash, CrashImage> =
-            if matches!(rerun_type, PartialRerunType::SemanticState) {
-                let crash_images_index = output_dir.join("crash_images").join("index.yaml");
-                if !crash_images_index.exists() {
-                    bail!("No crash images found. Aborting!");
-                }
-                let index_file =
-                    File::open(crash_images_index).expect("Unable to read crash images index file");
-                // read the whole file
-                let images = serde_yaml::from_reader(&index_file)
-                    .expect("Unable to parse crash images index file");
-                images
-            } else {
-                HashMap::new()
-            };
+        let crash_images: HashMap<CrashImageHash, CrashImage> = if rerun_config.semantic_state && !rerun_config.crash_image {
+            let crash_images_index = output_dir.join("crash_images").join("index.yaml");
+            if !crash_images_index.exists() {
+                bail!("No crash images found. Aborting!");
+            }
+            let index_file =
+                File::open(crash_images_index).expect("Unable to read crash images index file");
+            // read the whole file
+            let images = serde_yaml::from_reader(&index_file)
+                .expect("Unable to parse crash images index file");
+            images
+        } else {
+            HashMap::new()
+        };
 
         check_and_create_dir(&crash_images_dir)
             .context("could not create crash_images directory")?;

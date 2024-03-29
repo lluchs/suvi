@@ -11,7 +11,7 @@ use vinter_common::Mmss;
 
 use vinter_trace2img::{
     CrashImageGenerator, GenericCrashImageGenerator, LineGranularity, MemoryImage, MemoryImageMmap,
-    MemoryReplayer, PartialRerunType, X86PersistentMemory,
+    MemoryReplayer, PartialRerunConfig, X86PersistentMemory,
 };
 
 #[derive(Parser)]
@@ -64,13 +64,13 @@ enum Commands {
         kernel_stacktrace: bool,
         #[clap(long)]
         /// Only run the trace generation step.
-        trace_only: bool,
+        trace: bool,
         #[clap(long)]
         /// Only run the crash image generation step.
-        crashimage_only: bool,
+        crash_image: bool,
         #[clap(long)]
         /// Only run the semantic state extraction step.
-        semanticstate_only: bool,
+        semantic_state: bool,
     },
 }
 
@@ -124,26 +124,25 @@ fn main() -> Result<()> {
             json,
             verbose,
             kernel_stacktrace,
-            trace_only,
-            crashimage_only,
-            semanticstate_only,
+            trace,
+            crash_image,
+            semantic_state,
         } => {
             // if no flag is set, we run the full analysis. Enable all steps.
-            let (run_trace, run_crashimage, run_semanticstate) =
-                if !trace_only && !crashimage_only && !semanticstate_only {
-                    (true, true, true)
-                } else {
-                    (trace_only, crashimage_only, semanticstate_only)
-                };
-
-            let rerun_type = if trace_only {
-                PartialRerunType::Trace
-            } else if crashimage_only {
-                PartialRerunType::CrashImage
-            } else if semanticstate_only {
-                PartialRerunType::SemanticState
+            let rerun_config = if !trace && !crash_image && !semantic_state {
+                PartialRerunConfig {
+                    full: true,
+                    trace: true,
+                    crash_image: true,
+                    semantic_state: true,
+                }
             } else {
-                PartialRerunType::Full
+                PartialRerunConfig {
+                    full: false,
+                    trace,
+                    crash_image,
+                    semantic_state,
+                }
             };
 
             let mut gen_config = CrashImageGenerator::Heuristic;
@@ -195,10 +194,10 @@ fn main() -> Result<()> {
                 gen_config,
                 json,
                 kernel_stacktrace,
-                rerun_type,
+                rerun_config,
             )?;
 
-            if run_trace {
+            if rerun_config.trace {
                 if !json {
                     println!("Tracing command...");
                 }
@@ -211,7 +210,7 @@ fn main() -> Result<()> {
 
             let mut fences_with_writes = 0;
 
-            if run_crashimage {
+            if rerun_config.crash_image {
                 if !json {
                     println!("Replaying trace...");
                 }
@@ -227,7 +226,7 @@ fn main() -> Result<()> {
                 }
             }
 
-            if run_semanticstate {
+            if rerun_config.semantic_state {
                 if !json {
                     println!("Extracting semantic states...");
                 }
@@ -245,20 +244,32 @@ fn main() -> Result<()> {
                 crash_images: gen.crash_images.len(),
                 semantic_states: gen.semantic_states.len(),
                 failed_recoveries: gen.get_failed_recovery_count(),
-                trace_ms: if trace_only {
-                    now
+                trace_ms: if rerun_config.trace {
+                    if !rerun_config.crash_image {
+                        if !rerun_config.semantic_state {
+                            now
+                        } else {
+                            gen.get_timing_start_semantic_state_generation()
+                        }
+                    } else {
+                        gen.get_timing_start_crash_image_generation()
+                    }
+                    .duration_since(gen.get_timing_trace())
+                    .as_millis()
                 } else {
-                    gen.get_timing_start_crash_image_generation()
-                }
-                .duration_since(gen.get_timing_trace())
-                .as_millis(),
-                crash_image_ms: if crashimage_only {
-                    now
+                    0
+                },
+                crash_image_ms: if rerun_config.crash_image {
+                    if !rerun_config.semantic_state {
+                        now
+                    } else {
+                        gen.get_timing_start_semantic_state_generation()
+                    }
+                    .duration_since(gen.get_timing_start_crash_image_generation())
+                    .as_millis()
                 } else {
-                    gen.get_timing_start_semantic_state_generation()
-                }
-                .duration_since(gen.get_timing_start_crash_image_generation())
-                .as_millis(),
+                    0
+                },
                 semantic_state_ms: gen
                     .get_timing_end_semantic_state_generation()
                     .duration_since(gen.get_timing_start_semantic_state_generation())
