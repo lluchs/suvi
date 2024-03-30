@@ -38,13 +38,11 @@ fn main() {
     println!("Path Contained: {}", x);
     let leaf_addr;
     let visited;
-    unsafe {
-        leaf_addr = leaf.unwrap().as_ref().get_addr();
-        visited = if leaf.unwrap().as_ref().is_visited() {
-            "visited"
-        } else {
-            "unvisted"
-        };
+    leaf_addr = leaf.unwrap().as_ref().get_addr();
+    visited = if leaf.unwrap().as_ref().is_visited() {
+        "visited"
+    } else {
+        "unvisted"
     };
     println!(
         "Path to {} leaf with addr {:?}: {:?}",

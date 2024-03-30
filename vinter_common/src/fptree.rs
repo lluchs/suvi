@@ -1,8 +1,34 @@
 use std::ptr::NonNull;
 
 use crate::FPTBug;
-type FPTraceLink = Option<NonNull<FPTraceAddr>>;
 
+#[derive(Copy, Clone)]
+pub struct NonNullFPTraceAddr(NonNull<FPTraceAddr>);
+unsafe impl Send for NonNullFPTraceAddr {}
+impl NonNullFPTraceAddr {
+    fn as_ptr(&self) -> *mut FPTraceAddr {
+        self.0.as_ptr()
+    }
+    pub fn as_ref(&self) -> &FPTraceAddr {
+        unsafe { self.0.as_ref() }
+    }
+    fn new(
+        addr: u64,
+        children: Vec<FPTraceLink>,
+        parent: FPTraceLink,
+        bug_entry: Option<Vec<FPTBug>>,
+    ) -> NonNullFPTraceAddr {
+        NonNullFPTraceAddr(unsafe {
+            NonNull::new_unchecked(Box::into_raw(Box::new(FPTraceAddr::new(
+                addr, children, parent, bug_entry,
+            ))))
+        })
+    }
+}
+
+type FPTraceLink = Option<NonNullFPTraceAddr>;
+
+#[derive(Clone)]
 pub struct FPTraceAddr {
     addr: u64,
     visited: bool,
@@ -153,14 +179,7 @@ impl FailurePointTree {
         } else {
             // Create our new root
             let new_entry;
-            unsafe {
-                new_entry = NonNull::new_unchecked(Box::into_raw(Box::new(FPTraceAddr::new(
-                    addr[0],
-                    Vec::new(),
-                    None,
-                    None,
-                ))));
-            } // unsafe
+            new_entry = NonNullFPTraceAddr::new(addr[0], Vec::new(), None, None);
             self.root = Some(new_entry);
             self.size += 1;
             return self.add_to_parent(Some(new_entry), &addr[1..], length - 1, bug_entry);
@@ -186,18 +205,16 @@ impl FailurePointTree {
             (d, Some(parent), _) => {
                 let next_parent;
                 unsafe {
-                    next_parent = Some(NonNull::new_unchecked(Box::into_raw(Box::new(
-                        FPTraceAddr::new(
-                            addr[d - 1],
-                            Vec::new(),
-                            Some(parent),
-                            if self.trace_analysis {
-                                Some(Vec::from([bug_entry.clone().unwrap()]))
-                            } else {
-                                None
-                            },
-                        ),
-                    ))));
+                    next_parent = Some(NonNullFPTraceAddr::new(
+                        addr[d - 1],
+                        Vec::new(),
+                        Some(parent),
+                        if self.trace_analysis {
+                            Some(Vec::from([bug_entry.clone().unwrap()]))
+                        } else {
+                            None
+                        },
+                    ));
                     (*parent.as_ptr()).children.push(next_parent);
                 } // unsafe
 
