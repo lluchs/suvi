@@ -3,11 +3,11 @@
 ./build-vinter.sh
 
 # build kernels
-# nova
+# NOVA - https://github.com/NVSL/linux-nova - cloned to fs-testing/linux/nova
 git -C fs-testing/linux/nova checkout 593f927a78a6900d7cfec58199fb0a4a4fd1d646
 fs-testing/linux/build-kernel.sh nova
 
-# PMFS
+# PMFS - https://github.com/linux-pmfs/pmfs - cloned to fs-testing/linux/pmfs
 # Note: Building PMFS requires gcc4, build from a suitable container. For example:
 podman run --rm -v"$PWD/fs-testing/linux:/mnt" docker.io/library/gcc:4 \
 sh -c 'echo "deb [check-valid-until=no] http://archive.debian.org/debian jessie-backports main\n
@@ -16,7 +16,7 @@ apt-get -o Acquire::Check-Valid-Until=false update &&
 apt-get install bc -y --force-yes &&
 /mnt/build-kernel.sh pmfs'
 
-# WineFS
+# WineFS - https://github.com/utsaslab/WineFS - Linux-5.1 folder symlinked to fs-testing/linux/winefs
 if test -d fs-testing/linux/winefs_source/Linux-5.1; then
   if ! test -d fs-testing/linux/winefs; then
     ln -s winefs_source/Linux-5.1 fs-testing/linux/winefs
