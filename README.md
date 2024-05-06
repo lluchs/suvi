@@ -27,10 +27,11 @@ Short overview over the main components of Vinter:
 ```sh
 # install dependencies
 # on Fedora:
-sudo dnf install python3-pip python3-mypy python3-capstone glibc-static \
+sudo dnf install python3 python3-pip python3-mypy python3-capstone glibc-static \
 	elfutils-libelf-devel dtc capstone-devel libdwarf-devel glib2-devel \
 	pixman-devel protobuf-devel protobuf-c-devel curl-devel jsoncpp-devel \
-	chrpath datamash nmap-ncat
+	chrpath datamash nmap-ncat git libfdt-devel zlib-devel bzip2 ninja-build
+
 pip install yq sortedcontainers
 
 # Rust via rustup (see https://rustup.rs)
@@ -58,6 +59,12 @@ apt-get install bc -y --force-yes &&
 git clone https://github.com/utsaslab/WineFS fs-testing/linux/winefs_source
 ln -s winefs_source/Linux-5.1 fs-testing/linux/winefs
 fs-testing/linux/build-kernel.sh winefs
+
+# build patched qemu
+git clone -b v8.0.5 --recurse-submodules -j8 https://gitlab.com/qemu-project/qemu.git qemu
+pushd qemu && patch -p1 < ../qemu.patch && popd
+mkdir -p qemu_bin && pushd qemu_bin && ../qemu/configure --target-list=x86_64-softmmu --enable-debug --enable-plugins && popd
+make -C qemu_bin -j$(nproc)
 ```
 
 If the Kernels are cloned to the directories mentioned above `./build-all.sh` can be used to run all build steps.

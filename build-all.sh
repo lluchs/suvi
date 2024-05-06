@@ -26,3 +26,7 @@ fi
 fs-testing/linux/build-kernel.sh winefs
 
 make -C aged_images
+
+# build patched qemu
+mkdir -p qemu_bin && pushd qemu_bin && ../qemu/configure --target-list=x86_64-softmmu --enable-debug --enable-plugins && popd
+make -C qemu_bin -j$(nproc)
