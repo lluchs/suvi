@@ -7,34 +7,35 @@ use std::io::{BufRead, BufReader, Error, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
+use std::str::FromStr;
 use std::time::Instant;
 
-use config::{CrashImageGenerator, CrashImageGeneratorOptions};
 use pmem::AccessedMemory;
 use tempdir::TempDir;
 
 use futures_executor::ThreadPool;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
+use vinter_trace::WorkDir;
 
 use std::sync::mpsc::channel;
 
 use anyhow::{anyhow, bail, Context, Result};
 
 use memory_image::{MemoryImage, MemoryImageMmap};
-use vinter_common::fptree::FailurePointTree;
-use vinter_common::trace::{self, TraceEntry};
 use vinter_common::{
+    config::{Config, CrashImageGenerator, CrashImageGeneratorOptions, Test},
+    fptree::FailurePointTree,
+    trace::{self, TraceEntry},
     CrashImage, CrashImageHash, CrashMetadata, CrashPersistenceType, HeuristicState, IncludeNT,
-    SemanticState, SemanticStateHash, Test,
+    SemanticState, SemanticStateHash,
 };
+use vinter_trace::tracer::trace_vm;
 
 mod set;
 
 mod pmem;
 pub use pmem::{WarningType, X86PersistentMemory, CACHELINE_SIZE};
-
-pub mod config;
 
 pub struct MemoryReplayer {
     pub mem: Rc<RefCell<X86PersistentMemory>>,
@@ -174,7 +175,7 @@ const GCOV_TOOL: &str = "gcov-tool";
 
 pub struct GenericCrashImageGenerator {
     vm_config_path: PathBuf,
-    vm_config: config::Config,
+    vm_config: Config,
     test_config: Test,
     output_dir: PathBuf,
     cov_dir: Option<PathBuf>,
@@ -195,6 +196,7 @@ pub struct GenericCrashImageGenerator {
     fail_recovery_silent: bool,
     failed_recovery_count: usize,
     stacktrace: bool,
+    qemu_tracer: bool,
     timing_start_trace: Instant,
     timing_start_crash_image_generation: Instant,
     timing_start_semantic_state_generation: Instant,
@@ -252,8 +254,9 @@ impl GenericCrashImageGenerator {
         generate_stacktrace: bool,
         additional_warnings: bool,
         rerun_config: PartialRerunConfig,
+        qemu_tracer: bool,
     ) -> Result<Self> {
-        let vm_config: config::Config = {
+        let vm_config: Config = {
             let f = File::open(&vm_config_path).context("could not open VM config file")?;
             serde_yaml::from_reader(f).context("could not parse VM config file")?
         };
@@ -292,6 +295,11 @@ impl GenericCrashImageGenerator {
         }
 
         let img = output_dir.join("img.qcow2");
+        let work_dir_config = WorkDir::new(&output_dir.to_str().unwrap().to_string());
+        let pmem_base_img = PathBuf::from_str(work_dir_config.pmem_base_image_path().as_str())
+            .context("could not create pmem_base_img path")?;
+        let nvme_base_img = PathBuf::from_str(work_dir_config.nvme_base_image_path().as_str())
+            .context("could not create nvme_base_img path")?;
         let final_img = output_dir.join("final.img");
         let trace_bin = output_dir.join("trace.bin");
         let crash_images_dir = output_dir.join("crash_images");
@@ -304,6 +312,8 @@ impl GenericCrashImageGenerator {
         // Cleanup individual Steps
         if rerun_config.trace {
             check_and_remove_file(&img).context("failed to clean up img.qcow2")?;
+            check_and_remove_file(&pmem_base_img).context("failed to clean up pmem_base_img")?;
+            check_and_remove_file(&nvme_base_img).context("failed to clean up nvme_base_img")?;
             check_and_remove_file(&final_img).context("failed to clean up final.img")?;
             check_and_remove_file(&trace_bin).context("failed to clean up trace.bin")?;
             check_and_remove_dir(&gcov_dir).context("failed to clean up gcov directory")?;
@@ -368,7 +378,7 @@ impl GenericCrashImageGenerator {
         }
 
         // create a base image for snapshots
-        if !img.exists() {
+        if !img.exists() && !qemu_tracer {
             let status = Command::new("qemu-img")
                 .args(["create", "-f", "qcow2"])
                 .arg(img.as_os_str())
@@ -378,6 +388,32 @@ impl GenericCrashImageGenerator {
                 .context("could not run qemu-img")?;
             if !status.success() {
                 bail!("qemu-img failed with status {}", status);
+            }
+        }
+
+        if qemu_tracer {
+            if vm_config.vm.run_on_pmem && !pmem_base_img.exists() {
+                let status = Command::new("dd")
+                    .args(["if=/dev/zero", "seek=1", "count=0"])
+                    .arg(format!("bs={}", vm_config.vm.pmem_len))
+                    .arg(format!("of={}", work_dir_config.pmem_base_image_path()))
+                    .stdout(log.try_clone()?)
+                    .status()?;
+                if !status.success() {
+                    bail!("dd failed with status {}", status);
+                }
+            }
+
+            if vm_config.vm.run_on_nvme && !nvme_base_img.exists() {
+                let status = Command::new("dd")
+                    .args(["if=/dev/zero", "seek=1", "count=0"])
+                    .arg(format!("bs={}", vm_config.vm.pmem_len))
+                    .arg(format!("of={}", work_dir_config.nvme_base_image_path()))
+                    .stdout(log.try_clone()?)
+                    .status()?;
+                if !status.success() {
+                    bail!("dd failed with status {}", status);
+                }
             }
         }
 
@@ -404,6 +440,7 @@ impl GenericCrashImageGenerator {
             fail_recovery_silent,
             failed_recovery_count: 0,
             stacktrace,
+            qemu_tracer,
             timing_start_trace: Instant::now(),
             timing_start_crash_image_generation: Instant::now(),
             timing_start_semantic_state_generation: Instant::now(),
@@ -465,6 +502,16 @@ impl GenericCrashImageGenerator {
     pub fn trace_pre_failure(&mut self) -> Result<()> {
         self.timing_start_trace = Instant::now();
         writeln!(&self.log, "\n{:=<80}\n", "Pre-failure tracing ")?;
+
+        if self.qemu_tracer {
+            trace_vm(
+                self.output_dir.clone(),
+                self.vm_config.clone(),
+                self.test_config.clone(),
+            )
+            .context("failed to trace VM")?;
+            bail!("New tracer is not supported yet. Please use the legacy tracer.");
+        }
 
         let (covext_dir, covext_cmd) = self.create_covext_cmd()?;
 

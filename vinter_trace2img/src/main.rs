@@ -9,8 +9,6 @@ use itertools::Itertools;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 extern crate alloc;
 use alloc::sync::Arc;
-use vinter_common::trace::TraceEntry;
-use vinter_trace2img::config::{CacheMode, CrashImageGenerator, CrashImageGeneratorOptions};
 
 use std::sync::mpsc::channel;
 
@@ -21,6 +19,10 @@ use serde::Serialize;
 use vinter_common::Mmss;
 
 use memory_image::MemoryImageMmap;
+use vinter_common::{
+    config::{CacheMode, CrashImageGenerator, CrashImageGeneratorOptions},
+    trace::TraceEntry,
+};
 use vinter_trace2img::{
     GenericCrashImageGenerator, MemoryReplayer, PartialRerunConfig, WarningType,
     X86PersistentMemory,
@@ -97,6 +99,9 @@ enum Commands {
         #[clap(long)]
         /// Only run the semantic state extraction step.
         semantic_state: bool,
+        #[clap(short, long)]
+        /// Use the QEMU tracer instead of PANDA.
+        qemu_tracer: bool,
     },
 }
 
@@ -182,6 +187,7 @@ async fn main() -> Result<()> {
             trace,
             crash_image,
             semantic_state,
+            qemu_tracer,
         } => {
             // if no flag is set, we run the full analysis. Enable all steps.
             let rerun_config = if !trace && !crash_image && !semantic_state {
@@ -280,6 +286,7 @@ async fn main() -> Result<()> {
                         generator_options,
                         rerun_config,
                         tech_config,
+                        qemu_tracer,
                     )
                     .await;
                     txc.send(result).expect("send failed!");
@@ -309,6 +316,7 @@ async fn run_test_combined(
     generator_options: CrashImageGeneratorOptions,
     rerun_config: PartialRerunConfig,
     tech_config: String,
+    qemu_tracer: bool,
 ) -> Result<GenericCrashImageGenerator> {
     let vm = vm_config.file_stem().unwrap().to_str().unwrap().to_string();
     let result = run_test1(
@@ -321,6 +329,7 @@ async fn run_test_combined(
         additional_warnings,
         generator_options,
         rerun_config,
+        qemu_tracer,
     );
     drop(permit);
     run_test2(
@@ -346,6 +355,7 @@ fn run_test1(
     additional_warnings: bool,
     generator_options: CrashImageGeneratorOptions,
     rerun_config: PartialRerunConfig,
+    qemu_tracer: bool,
 ) -> Result<(GenericCrashImageGenerator, PathBuf, usize)> {
     let mut fences_log_text = "fences";
     if matches!(
@@ -365,6 +375,7 @@ fn run_test1(
         kernel_stacktrace,
         additional_warnings,
         rerun_config,
+        qemu_tracer,
     )?;
 
     if rerun_config.trace {

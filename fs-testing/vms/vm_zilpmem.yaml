@@ -23,3 +23,5 @@ vm:
   initrd: '../initramfs/initramfs_zilpmem.cpio.gz'
   system_map: '../zil_pmem/linux_build/System.map'
   wine_workaround: false
+  run_on_pmem: true
+  run_on_nvme: false

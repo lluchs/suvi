@@ -15,6 +15,10 @@ use vinter_common::trace::{new_trace_writer_bin, Metadata, TraceEntry};
 mod disasm;
 use disasm::disassemble_at;
 
+mod pipe;
+pub mod tracer;
+mod vm;
+
 lazy_static! {
     static ref ARGS: Args = Args::from_panda_args();
 }
@@ -594,4 +598,54 @@ fn uninit(state: TracerState) -> Result<()> {
         .join()
         .expect("could not join writer thread");
     Ok(())
+}
+
+/// configuration for a single tracing operation
+#[derive(Clone)]
+pub struct WorkDir {
+    dir: String,
+}
+
+impl WorkDir {
+    pub fn new(work_dir: &String) -> Self {
+        Self {
+            dir: format!("{}", work_dir),
+        }
+    }
+
+    pub fn work_dir(&self) -> String {
+        self.dir.clone()
+    }
+
+    pub fn pipe_path(&self) -> String {
+        format!("{}/pipe", self.dir)
+    }
+
+    pub fn trace_path(&self) -> String {
+        format!("{}/trace.bin", self.dir)
+    }
+
+    pub fn pmem_image_path(&self) -> String {
+        format!("{}/pmem.raw", self.dir)
+    }
+
+    pub fn nvme_image_path(&self) -> String {
+        format!("{}/nvme.raw", self.dir)
+    }
+
+    pub fn pmem_base_image_path(&self) -> String {
+        format!("{}/pmem_base.raw", self.dir)
+    }
+
+    pub fn nvme_base_image_path(&self) -> String {
+        format!("{}/nvme_base.raw", self.dir)
+    }
+
+    pub fn log_path(&self) -> String {
+        format!("{}/log", self.dir)
+    }
+
+    pub fn io_log_path(&self) -> String {
+        format!("{}/io_log", self.dir)
+    }
 }

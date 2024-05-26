@@ -8,9 +8,11 @@ name = "fptree"
 
 [dependencies]
 anyhow.workspace = true
+clap.workspace = true
 serde.workspace = true
 blake3.workspace = true
 bincode = "=2.0.0-rc.1"
 bincode_derive = "=2.0.0-rc.1"
 hex = "0.4.3"
 snap = "1.1.1"
+enumset = "1.1"

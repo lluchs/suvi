@@ -6,7 +6,7 @@ index 90687b1..c80acc4 100644
  #include "nvme.h"
  #include "dif.h"
  #include "trace.h"
-+#include "permanent_trace.h"
++#include "vinter_trace.h"
  
  #define NVME_MAX_IOQPAIRS 0xffff
  #define NVME_DB_SIZE  4
@@ -14,8 +14,8 @@ index 90687b1..c80acc4 100644
      assert(req->sg.flags & NVME_SG_ALLOC);
  
      if (req->sg.flags & NVME_SG_DMA) {
-+        if (permanent_trace_funcs.pci_nvme_blk_read) {
-+            permanent_trace_funcs.pci_nvme_blk_read((void*)req, offset);
++        if (vinter_trace_funcs.pci_nvme_blk_read) {
++            vinter_trace_funcs.pci_nvme_blk_read((void*)req, offset);
 +        }
          req->aiocb = dma_blk_read(blk, &req->sg.qsg, offset, align, cb, req);
      } else {
@@ -24,8 +24,8 @@ index 90687b1..c80acc4 100644
      assert(req->sg.flags & NVME_SG_ALLOC);
  
      if (req->sg.flags & NVME_SG_DMA) {
-+        if (permanent_trace_funcs.pci_nvme_blk_write) {
-+            permanent_trace_funcs.pci_nvme_blk_write((void*)req, offset);
++        if (vinter_trace_funcs.pci_nvme_blk_write) {
++            vinter_trace_funcs.pci_nvme_blk_write((void*)req, offset);
 +        }
          req->aiocb = dma_blk_write(blk, &req->sg.qsg, offset, align, cb, req);
      } else {
@@ -34,8 +34,8 @@ index 90687b1..c80acc4 100644
                                            le32_to_cpu(req->cqe.dw1),
                                            req->status);
  
-+    if (permanent_trace_funcs.pci_nvme_enqueue_req_completion) {
-+        permanent_trace_funcs.pci_nvme_enqueue_req_completion((void*)req, req->status);
++    if (vinter_trace_funcs.pci_nvme_enqueue_req_completion) {
++        vinter_trace_funcs.pci_nvme_enqueue_req_completion((void*)req, req->status);
 +    }
 +
      if (req->status) {
@@ -45,8 +45,8 @@ index 90687b1..c80acc4 100644
      }
  
      trace_pci_nvme_read(nvme_cid(req), nvme_nsid(ns), nlb, mapped_size, slba);
-+    if (permanent_trace_funcs.pci_nvme_read) {
-+        permanent_trace_funcs.pci_nvme_read(nvme_cid(req), nvme_nsid(ns), nlb, mapped_size, slba);
++    if (vinter_trace_funcs.pci_nvme_read) {
++        vinter_trace_funcs.pci_nvme_read(nvme_cid(req), nvme_nsid(ns), nlb, mapped_size, slba);
 +    }
  
      status = nvme_check_mdts(n, mapped_size);
@@ -55,8 +55,8 @@ index 90687b1..c80acc4 100644
  
      trace_pci_nvme_write(nvme_cid(req), nvme_io_opc_str(rw->opcode),
                           nvme_nsid(ns), nlb, mapped_size, slba);
-+    if (permanent_trace_funcs.pci_nvme_write) {
-+        permanent_trace_funcs.pci_nvme_write(nvme_cid(req), nvme_io_opc_str(rw->opcode),
++    if (vinter_trace_funcs.pci_nvme_write) {
++        vinter_trace_funcs.pci_nvme_write(nvme_cid(req), nvme_io_opc_str(rw->opcode),
 +                         nvme_nsid(ns), nlb, mapped_size, slba);
 +    }
  
@@ -66,8 +66,8 @@ index 90687b1..c80acc4 100644
  
      trace_pci_nvme_io_cmd(nvme_cid(req), nsid, nvme_sqid(req),
                            req->cmd.opcode, nvme_io_opc_str(req->cmd.opcode));
-+    if (permanent_trace_funcs.pci_nvme_io_cmd) {
-+        permanent_trace_funcs.pci_nvme_io_cmd(nvme_cid(req), nsid, nvme_sqid(req),
++    if (vinter_trace_funcs.pci_nvme_io_cmd) {
++        vinter_trace_funcs.pci_nvme_io_cmd(nvme_cid(req), nsid, nvme_sqid(req),
 +                          req->cmd.opcode, nvme_io_opc_str(req->cmd.opcode));
 +    }
  
@@ -108,19 +108,19 @@ index 50a9957..024653f 100644
 +                                    bool is_phys);
 +
  #endif /* QEMU_QEMU_PLUGIN_H */
-diff --git a/include/permanent_trace.h b/include/permanent_trace.h
+diff --git a/include/vinter_trace.h b/include/vinter_trace.h
 new file mode 100644
 index 0000000..d09813a
 --- /dev/null
-+++ b/include/permanent_trace.h
++++ b/include/vinter_trace.h
 @@ -0,0 +1,23 @@
-+#ifndef PERMANENT_TRACE_H
-+#define PERMANENT_TRACE_H
++#ifndef VINTER_TRACE_H
++#define VINTER_TRACE_H
 +
 +#include <stdbool.h>
 +#include <stdint.h>
 +
-+struct permanent_trace_fn {
++struct vinter_trace_fn {
 +    void (*pci_nvme_read)(uint16_t cid, uint32_t nsid, uint32_t nlb, uint64_t count, uint64_t lba);
 +    void (*pci_nvme_write)(uint16_t cid, const char *verb, uint32_t nsid, uint32_t nlb, uint64_t count, uint64_t lba);
 +    void (*pci_nvme_io_cmd)(uint16_t cid, uint32_t nsid, uint16_t sqid, uint8_t opcode, const char *opname);
@@ -134,7 +134,7 @@ index 0000000..d09813a
 +    void (*dma_blk_io)(const void *req, const void *dbs);
 +};
 +
-+extern struct permanent_trace_fn permanent_trace_funcs;
++extern struct vinter_trace_fn vinter_trace_funcs;
 +
 +#endif
 diff --git a/plugins/api.c b/plugins/api.c
@@ -176,7 +176,7 @@ index 809f3f9..9eecba3 100644
  #include "hw/boards.h"
  #endif
  #include "qemu/compiler.h"
-+#include "permanent_trace.h"
++#include "vinter_trace.h"
  
  #include "plugin.h"
  
@@ -184,8 +184,8 @@ index 809f3f9..9eecba3 100644
      return x * UINT64_C(2685821657736338717);
  }
  
-+// permanent_trace functions (public)
-+struct permanent_trace_fn permanent_trace_funcs = {0};
++// vinter_trace functions (public)
++struct vinter_trace_fn vinter_trace_funcs = {0};
 +
  /*
   * Disable CFI checks.
@@ -194,31 +194,31 @@ index 809f3f9..9eecba3 100644
          }
      }
  
-+    // check for permanent_trace plugin and set functions that are needed in QEMU itself (NVME, DMA, ...)
-+    if (g_module_symbol(ctx->handle, "permanent_trace_version", &sym)) {
-+        g_module_symbol(ctx->handle, "permanent_trace_pci_nvme_read", (gpointer*)&permanent_trace_funcs.pci_nvme_read);
-+        g_module_symbol(ctx->handle, "permanent_trace_pci_nvme_write", (gpointer*)&permanent_trace_funcs.pci_nvme_write);
-+        g_module_symbol(ctx->handle, "permanent_trace_pci_nvme_io_cmd", (gpointer*)&permanent_trace_funcs.pci_nvme_io_cmd);
++    // check for vinter_trace plugin and set functions that are needed in QEMU itself (NVME, DMA, ...)
++    if (g_module_symbol(ctx->handle, "vinter_trace_version", &sym)) {
++        g_module_symbol(ctx->handle, "vinter_trace_pci_nvme_read", (gpointer*)&vinter_trace_funcs.pci_nvme_read);
++        g_module_symbol(ctx->handle, "vinter_trace_pci_nvme_write", (gpointer*)&vinter_trace_funcs.pci_nvme_write);
++        g_module_symbol(ctx->handle, "vinter_trace_pci_nvme_io_cmd", (gpointer*)&vinter_trace_funcs.pci_nvme_io_cmd);
 +
-+        g_module_symbol(ctx->handle, "permanent_trace_pci_nvme_blk_read", (gpointer*)&permanent_trace_funcs.pci_nvme_blk_read);
-+        g_module_symbol(ctx->handle, "permanent_trace_pci_nvme_blk_write", (gpointer*)&permanent_trace_funcs.pci_nvme_blk_write);
-+        g_module_symbol(ctx->handle, "permanent_trace_pci_nvme_enqueue_req_completion", (gpointer*)&permanent_trace_funcs.pci_nvme_enqueue_req_completion);
++        g_module_symbol(ctx->handle, "vinter_trace_pci_nvme_blk_read", (gpointer*)&vinter_trace_funcs.pci_nvme_blk_read);
++        g_module_symbol(ctx->handle, "vinter_trace_pci_nvme_blk_write", (gpointer*)&vinter_trace_funcs.pci_nvme_blk_write);
++        g_module_symbol(ctx->handle, "vinter_trace_pci_nvme_enqueue_req_completion", (gpointer*)&vinter_trace_funcs.pci_nvme_enqueue_req_completion);
 +
-+        g_module_symbol(ctx->handle, "permanent_trace_dma_blk_read", (gpointer*)&permanent_trace_funcs.dma_blk_read);
-+        g_module_symbol(ctx->handle, "permanent_trace_dma_blk_write", (gpointer*)&permanent_trace_funcs.dma_blk_write);
-+        g_module_symbol(ctx->handle, "permanent_trace_dma_blk_io", (gpointer*)&permanent_trace_funcs.dma_blk_io);
++        g_module_symbol(ctx->handle, "vinter_trace_dma_blk_read", (gpointer*)&vinter_trace_funcs.dma_blk_read);
++        g_module_symbol(ctx->handle, "vinter_trace_dma_blk_write", (gpointer*)&vinter_trace_funcs.dma_blk_write);
++        g_module_symbol(ctx->handle, "vinter_trace_dma_blk_io", (gpointer*)&vinter_trace_funcs.dma_blk_io);
 +
-+        g_assert_nonnull(permanent_trace_funcs.pci_nvme_read);
-+        g_assert_nonnull(permanent_trace_funcs.pci_nvme_write);
-+        g_assert_nonnull(permanent_trace_funcs.pci_nvme_io_cmd);
++        g_assert_nonnull(vinter_trace_funcs.pci_nvme_read);
++        g_assert_nonnull(vinter_trace_funcs.pci_nvme_write);
++        g_assert_nonnull(vinter_trace_funcs.pci_nvme_io_cmd);
 +
-+        g_assert_nonnull(permanent_trace_funcs.pci_nvme_blk_read);
-+        g_assert_nonnull(permanent_trace_funcs.pci_nvme_blk_write);
-+        g_assert_nonnull(permanent_trace_funcs.pci_nvme_enqueue_req_completion);
++        g_assert_nonnull(vinter_trace_funcs.pci_nvme_blk_read);
++        g_assert_nonnull(vinter_trace_funcs.pci_nvme_blk_write);
++        g_assert_nonnull(vinter_trace_funcs.pci_nvme_enqueue_req_completion);
 +
-+        g_assert_nonnull(permanent_trace_funcs.dma_blk_read);
-+        g_assert_nonnull(permanent_trace_funcs.dma_blk_write);
-+        g_assert_nonnull(permanent_trace_funcs.dma_blk_io);
++        g_assert_nonnull(vinter_trace_funcs.dma_blk_read);
++        g_assert_nonnull(vinter_trace_funcs.dma_blk_write);
++        g_assert_nonnull(vinter_trace_funcs.dma_blk_io);
 +    }
 +
      qemu_rec_mutex_unlock(&plugin.lock);
@@ -242,7 +242,7 @@ index 2463964..1cd1095 100644
  #include "qemu/main-loop.h"
  #include "sysemu/cpu-timers.h"
  #include "qemu/range.h"
-+#include "permanent_trace.h"
++#include "vinter_trace.h"
  
  /* #define DEBUG_IOMMU */
  
@@ -250,8 +250,8 @@ index 2463964..1cd1095 100644
      DMAAIOCB *dbs = qemu_aio_get(&dma_aiocb_info, NULL, cb, opaque);
  
      trace_dma_blk_io(dbs, io_func_opaque, offset, (dir == DMA_DIRECTION_TO_DEVICE));
-+    if (permanent_trace_funcs.dma_blk_io) {
-+        permanent_trace_funcs.dma_blk_io(opaque, (void*)dbs);
++    if (vinter_trace_funcs.dma_blk_io) {
++        vinter_trace_funcs.dma_blk_io(opaque, (void*)dbs);
 +    }
  
      dbs->acb = NULL;
@@ -261,8 +261,8 @@ index 2463964..1cd1095 100644
  {
      BlockBackend *blk = opaque;
 +
-+    if (permanent_trace_funcs.dma_blk_read) {
-+        permanent_trace_funcs.dma_blk_read(cb_opaque, offset, iov->iov->iov_len);
++    if (vinter_trace_funcs.dma_blk_read) {
++        vinter_trace_funcs.dma_blk_read(cb_opaque, offset, iov->iov->iov_len);
 +    }
 +
      return blk_aio_preadv(blk, offset, iov, 0, cb, cb_opaque);
@@ -273,8 +273,8 @@ index 2463964..1cd1095 100644
  {
      BlockBackend *blk = opaque;
 +
-+    if (permanent_trace_funcs.dma_blk_write) {
-+        permanent_trace_funcs.dma_blk_write(cb_opaque, offset, iov->iov->iov_len, iov->iov->iov_base);
++    if (vinter_trace_funcs.dma_blk_write) {
++        vinter_trace_funcs.dma_blk_write(cb_opaque, offset, iov->iov->iov_len, iov->iov->iov_base);
 +    }
 +
      return blk_aio_pwritev(blk, offset, iov, 0, cb, cb_opaque);

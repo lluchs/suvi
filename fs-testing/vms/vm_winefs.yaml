@@ -19,3 +19,5 @@ vm:
   initrd: '../initramfs/initramfs_winefs.cpio.gz'
   system_map: '../linux/winefs_build/System.map'
   wine_workaround: true
+  run_on_pmem: true
+  run_on_nvme: false

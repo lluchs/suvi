@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 vinter_common = { path = "../vinter_common" }
 memory_image = { path = "../memory_image" }
+vinter_trace = { path = "../vinter_trace" }
 anyhow.workspace = true
 bitvec.workspace = true
 blake3.workspace = true

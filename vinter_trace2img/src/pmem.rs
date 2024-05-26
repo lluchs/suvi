@@ -11,9 +11,11 @@ use colored::Colorize;
 use itertools::Itertools;
 use memory_image::{MemoryImage, MemoryImageMmap};
 use serde::Serialize;
-use vinter_common::{CrashMetadata, CrashPersistenceType, IncludeNT};
+use vinter_common::{
+    config::{CacheMode, CrashImageGeneratorOptions},
+    CrashMetadata, CrashPersistenceType, IncludeNT,
+};
 
-use crate::config::{CacheMode, CrashImageGeneratorOptions};
 use crate::set::random_subsets_limit;
 
 /// A set of bytes that were accessed by stores.

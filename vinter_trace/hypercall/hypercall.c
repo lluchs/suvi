@@ -89,7 +89,7 @@ int main(int argc, char **argv)
 			}
 			toUppercaseArg++;
 		} while (*toUppercaseArg);
-		printf("\nPERMANENT %s\n", argv[1]);
+		printf("\nHYPERCALL %s\n", argv[1]);
 	}
 
 	return ret;

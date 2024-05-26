@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
 	"vinter_common",
+	"vinter_plugin",
 	"vinter_trace",
 	"vinter_trace2img",
 	"vinter_report",

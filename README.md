@@ -72,6 +72,7 @@ fs-testing/zil-pmem/build-zfs-tools.sh
 make -Cfs-testing/initramfs O="fs-testing/zil-pmem" initramfs_zilpmem.cpio.gz
 
 # build patched qemu
+# NOTE: If you choose to move qemu_bin to a different location you need to adjust the QEMU_PATH variable in vinter_trace/vm.rs
 git clone -b v8.0.5 --recurse-submodules -j8 https://gitlab.com/qemu-project/qemu.git qemu
 pushd qemu && patch -p1 < ../qemu.patch && popd
 mkdir -p qemu_bin && pushd qemu_bin && ../qemu/configure --target-list=x86_64-softmmu --enable-debug --enable-plugins && popd

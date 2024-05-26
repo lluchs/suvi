@@ -20,3 +20,5 @@ vm:
   system_map: '../linux/winefs_cov_build/System.map'
   load_pmem: 'aged_images/used_fs_low.img'
   wine_workaround: true
+  run_on_pmem: true
+  run_on_nvme: false
