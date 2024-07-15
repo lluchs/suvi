@@ -5,6 +5,7 @@ use panda::prelude::*;
 use panda::regs::Reg as PandaReg;
 use panda::Callback;
 use std::fs::File;
+use std::ptr::addr_of_mut;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -81,7 +82,7 @@ fn panda_init(_: &mut PluginHandle) -> bool {
 
 #[panda::uninit]
 fn panda_uninit(_: &mut PluginHandle) {
-    let state = unsafe { std::mem::take(&mut TRACER_STATE) };
+    let state = unsafe { std::mem::take(&mut *addr_of_mut!(TRACER_STATE)) };
     uninit(state.unwrap()).expect("uninit failed");
 }
 
