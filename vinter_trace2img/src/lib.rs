@@ -457,7 +457,7 @@ impl GenericCrashImageGenerator {
 
         let (covext_dir, covext_cmd) = self.create_covext_cmd()?;
 
-        let cmd = format!("cat /proc/uptime; cat /proc/uptime; cat /proc/uptime; {prefix} && {suffix} && hypercall success; cat /proc/uptime; {covext}",
+        let cmd = format!("cat /proc/uptime; cat /proc/uptime; cat /proc/uptime; {prefix} && hypercall start && {suffix} && hypercall success; cat /proc/uptime; {covext}",
             prefix = self.vm_config.commands.get("trace_cmd_prefix").ok_or_else(|| anyhow!("missing trace_cmd_prefix in VM configuration"))?,
             suffix = self.test_config.trace_cmd_suffix, covext = covext_cmd);
         let metadata_arg = if self.stacktrace {
@@ -472,6 +472,7 @@ impl GenericCrashImageGenerator {
             .arg("--trace")
             .arg(self.trace_path())
             .args(["--trace-what", "write,fence,flush,hypercall"])
+            .args(["--begin-trace", "hypercall"])
             .arg("--run")
             .arg(cmd);
 
@@ -527,6 +528,7 @@ impl GenericCrashImageGenerator {
 
         let status = procbuild
             .args(["--trace-what", "read,hypercall"])
+            .args(["--begin-trace", "hypercall"])
             .arg("--run")
             .arg(full_cmd)
             .arg(&self.vm_config_path)
@@ -605,6 +607,7 @@ impl GenericCrashImageGenerator {
             .arg("--trace")
             .arg(&trace_path)
             .args(["--trace-what", "hypercall"])
+            .args(["--begin-trace", "hypercall"])
             .arg("--run")
             .arg(cmd)
             .arg("--cmd-output")

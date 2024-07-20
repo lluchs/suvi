@@ -45,6 +45,12 @@ struct Args {
         about = "What metadata to record. Comma-separated list of: kernel_stacktrace"
     )]
     metadata: String,
+
+    #[arg(
+        default = "all",
+        about = "After which entry to begin the trace file. One of: read, write, hypercall, fence, flush, any"
+    )]
+    beginning: String,
 }
 
 impl Default for Args {
@@ -56,6 +62,7 @@ impl Default for Args {
             pmem_len: 0,
             trace: "all".to_string(),
             metadata: "none".to_string(),
+            beginning: "any".to_string(),
         }
     }
 }
@@ -149,6 +156,17 @@ impl TraceWhat {
         }
         Ok(())
     }
+
+    pub fn is_enabled(self, s: &str) -> Result<bool> {
+        match s {
+            "read" => return Ok(self.read),
+            "write" => return Ok(self.write),
+            "flush" => return Ok(self.flush),
+            "fence" => return Ok(self.fence),
+            "hypercall" => return Ok(self.hypercall),
+            s => bail!("unknown trace option {}", s),
+        }
+    }
 }
 
 /// What to record as metadata.
@@ -177,6 +195,98 @@ impl MetadataWhat {
             s => bail!("unknown metadata option {}", s),
         }
         Ok(())
+    }
+}
+
+/// What to trace, for selective tracing.
+#[derive(Debug, Clone, Copy)]
+struct BeginWhere {
+    all: bool,
+    read: bool,
+    write: bool,
+    flush: bool,
+    fence: bool,
+    hypercall: bool,
+}
+
+/// When to start recording a trace
+impl BeginWhere {
+    pub fn all() -> BeginWhere {
+        BeginWhere {
+            all: true,
+            read: true,
+            write: true,
+            flush: true,
+            fence: true,
+            hypercall: true,
+        }
+    }
+
+    fn enable_all(&mut self) {
+        self.all = true;
+    }
+
+    pub fn none() -> BeginWhere {
+        BeginWhere {
+            all: false,
+            read: false,
+            write: false,
+            flush: false,
+            fence: false,
+            hypercall: false,
+        }
+    }
+
+    pub fn enable(&mut self, s: &str) -> Result<()> {
+        match s {
+            "all" => self.enable_all(),
+            "read" => self.read = true,
+            "write" => self.write = true,
+            "flush" => self.flush = true,
+            "fence" => self.fence = true,
+            "hypercall" => self.hypercall = true,
+            s => bail!("unknown trace option {}", s),
+        }
+        Ok(())
+    }
+
+    pub fn should_trace(&mut self, trace_entry: &TraceEntry) -> bool {
+        if self.all {
+            return true;
+        }
+
+        match trace_entry {
+            TraceEntry::Read { .. } => {
+                if self.read {
+                    self.enable_all();
+                }
+                self.read
+            }
+            TraceEntry::Write { .. } => {
+                if self.write {
+                    self.enable_all();
+                }
+                self.write
+            }
+            TraceEntry::Flush { .. } => {
+                if self.flush {
+                    self.enable_all();
+                }
+                self.flush
+            }
+            TraceEntry::Fence { .. } => {
+                if self.fence {
+                    self.enable_all();
+                }
+                self.fence
+            }
+            TraceEntry::Hypercall { .. } => {
+                if self.hypercall {
+                    self.enable_all();
+                }
+                self.hypercall
+            }
+        }
     }
 }
 
@@ -218,19 +328,6 @@ fn init() -> Result<TracerState> {
     );
     let (trace_send, trace_recv) = crossbeam_channel::unbounded::<TraceEntry>();
     let (done_send, done_recv) = crossbeam_channel::bounded(0);
-    let writer_thread = std::thread::spawn(move || loop {
-        select! {
-            recv(trace_recv) -> entry => {
-                entry
-                    .unwrap()
-                    .encode_into_std_write(&mut trace_out)
-                    .expect("failed writing trace");
-            }
-            recv(done_recv) -> _ => {
-                break;
-            }
-        }
-    });
 
     let id = Arc::new(AtomicUsize::new(0));
     // We only need to record fences if there are any new writes or flushes.
@@ -257,6 +354,35 @@ fn init() -> Result<TracerState> {
             mw
         }
     };
+
+    let mut begin_trace = if ARGS.beginning == "any" {
+        BeginWhere::all()
+    } else {
+        let mut bw = BeginWhere::none();
+        if trace_enabled.is_enabled(ARGS.beginning.as_str())? {
+            bw.enable(ARGS.beginning.as_str())?;
+        } else {
+            bail!("beginning option {} is not traced.", ARGS.beginning);
+        }
+        bw
+    };
+
+    let writer_thread = std::thread::spawn(move || loop {
+        select! {
+            recv(trace_recv) -> entry => {
+                let trace_entry = entry.unwrap();
+                if !begin_trace.should_trace(&trace_entry) {
+                    continue;
+                }
+                trace_entry
+                    .encode_into_std_write(&mut trace_out)
+                    .expect("failed writing trace");
+            }
+            recv(done_recv) -> _ => {
+                break;
+            }
+        }
+    });
 
     if trace_enabled.read {
         let trace_send = trace_send.clone();

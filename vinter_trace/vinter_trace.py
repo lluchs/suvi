@@ -115,7 +115,7 @@ class PersistentMemoryTracer(ContextManager):
         self.panda.run()
 
 
-    def init_tracing(self, trace_out, trace_what, metadata) -> None:
+    def init_tracing(self, trace_out, trace_what, metadata, begin_trace) -> None:
         self.panda.os = 'linux-64-myown'
         self.panda.set_os_name('linux-64-myown')
 
@@ -125,6 +125,7 @@ class PersistentMemoryTracer(ContextManager):
             'out_trace_file': trace_out,
             'trace': trace_what or 'all',
             'metadata': metadata or 'none',
+            'beginning': begin_trace or 'any',
         })
         # flush translated blocks so that instruction hooks work
         self.panda.flush_tb()
@@ -170,6 +171,7 @@ def main() -> int:
     arg_parser.add_argument('--trace', type=str, help='enable tracing to the given file')
     arg_parser.add_argument('--trace-what', type=str, help='enable selective tracing. Comma-separated list of: read, write, hypercall, fence, flush')
     arg_parser.add_argument('--metadata', type=str, help='enable metadata. Comma-separated list of: kernel_stacktrace')
+    arg_parser.add_argument('--begin-trace', type=str, help='enable starting the trace after a specific instruction. One of: read, write, hypercall, fence, flush, any')
     arg_parser.add_argument('config', type=argparse.FileType('r'), help='yaml file with VM configuration')
     args = arg_parser.parse_args()
 
@@ -190,7 +192,7 @@ def main() -> int:
             tracer.load_pmem(args.load_pmem)
         if args.trace:
             print(f"Tracing to {args.trace}")
-            tracer.init_tracing(args.trace, args.trace_what, args.metadata)
+            tracer.init_tracing(args.trace, args.trace_what, args.metadata, args.begin_trace)
         cmd_output = ''
         if args.cmd:
             try:
