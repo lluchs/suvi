@@ -506,6 +506,7 @@ impl GenericCrashImageGenerator {
         if self.qemu_tracer {
             trace_vm(
                 self.output_dir.clone(),
+                &(self.vm_config_path),
                 self.vm_config.clone(),
                 self.test_config.clone(),
             )

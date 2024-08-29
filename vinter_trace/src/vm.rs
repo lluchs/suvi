@@ -3,6 +3,7 @@ use crate::WorkDir;
 use std::fs::File;
 use std::io::{self, BufWriter};
 use std::os::unix::io::{FromRawFd, IntoRawFd};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use vinter_common::config::Config;
 use vinter_common::trace::{TcgPluginConfig, TraceOption};
@@ -20,9 +21,17 @@ pub struct TraceVM {
     process: Child,
 }
 
+fn relative_path(config_dir: &PathBuf, pathstring: &String) -> String {
+    let path = Path::new(pathstring);
+    if !path.is_absolute() {
+        return config_dir.parent().unwrap().join(path).to_str().unwrap().to_string();
+    }
+    return pathstring.to_string();
+}
+
 impl TraceVM {
     // NOTE: we don't need TestConfig here, because we only start the VM (independent of test conf)
-    pub fn init(vm_config: &Config, trace_config: &WorkDir) -> Self {
+    pub fn init(vm_config_path: &PathBuf, vm_config: &Config, trace_config: &WorkDir) -> Self {
         println!("Create VM");
 
         let io_log_file =
@@ -31,8 +40,8 @@ impl TraceVM {
 
         let mut command = Command::new(QEMU_SYSTEM_PATH);
         // add kernel, initrd
-        command.args(["-kernel", vm_config.vm.kernel.as_str()]);
-        command.args(["-initrd", vm_config.vm.initrd.as_str()]);
+        command.args(["-kernel", relative_path(vm_config_path, &vm_config.vm.kernel).as_str()]);
+        command.args(["-initrd", relative_path(vm_config_path, &vm_config.vm.initrd).as_str()]);
 
         // pipe interface
         command.args([
