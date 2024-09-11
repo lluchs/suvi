@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -161,6 +162,29 @@ fn concat_osstr<A: Into<OsString>, B: AsRef<OsStr> + ?Sized>(a: A, b: &B) -> OsS
     let mut str = a.into();
     str.push(b);
     return str;
+}
+
+// Quotes an argument for shell, if necessary.
+fn shell_quote(arg: &str) -> Cow<'_, str> {
+    if arg.contains(|c: char| !c.is_alphanumeric() && !"/,._-".contains(c)) {
+        format!("'{}'", arg.replace('\'', "'\\''")).into()
+    } else {
+        Cow::Borrowed(arg)
+    }
+}
+
+/// Writes the command to the log file.
+fn log_command(mut log: impl Write, cmd: &Command) -> std::io::Result<()> {
+    write!(
+        log,
+        "Command: {}",
+        shell_quote(&cmd.get_program().to_string_lossy())
+    )?;
+    for arg in cmd.get_args() {
+        write!(log, " {}", shell_quote(&arg.to_string_lossy()))?;
+    }
+    write!(log, "\n")?;
+    Ok(())
 }
 
 // TODO: Make these command-line parameters.
@@ -487,11 +511,15 @@ impl GenericCrashImageGenerator {
             procbuild.arg("--load-pmem").arg(&file);
         }
 
-        let status = procbuild
+        procbuild
             .arg("--save-pmem")
             .arg(self.output_dir.join("final.img"))
             .arg(&self.vm_config_path)
-            .args(metadata_arg)
+            .args(metadata_arg);
+
+        log_command(&mut self.log, &procbuild)?;
+
+        let status = procbuild
             .stderr(self.log.try_clone()?)
             .stdout(self.log.try_clone()?)
             .status()?;
@@ -534,12 +562,16 @@ impl GenericCrashImageGenerator {
             procbuild.args(["--load-snapshot", "boot"]);
         }
 
-        let status = procbuild
+        procbuild
             .args(["--trace-what", "read,hypercall"])
             .args(["--begin-trace", "hypercall"])
             .arg("--run")
             .arg(full_cmd)
-            .arg(&self.vm_config_path)
+            .arg(&self.vm_config_path);
+
+        log_command(self.log.try_clone()?, &procbuild)?;
+
+        let status = procbuild
             .stdout(self.log.try_clone()?)
             .stderr(self.log.try_clone()?)
             .status()?;
@@ -608,7 +640,7 @@ impl GenericCrashImageGenerator {
         let trace_path = self.crash_image_state_path(&crash_img.hash, "trace.bin");
         let log_path = self.crash_image_state_path(&crash_img.hash, "log");
 
-        let log = File::create(log_path).context("could not create log file")?;
+        let mut log = File::create(log_path).context("could not create log file")?;
         writeln!(
             &log,
             "{:=<80}\nImage: {}\n",
@@ -636,8 +668,11 @@ impl GenericCrashImageGenerator {
             procbuild.args(["--load-snapshot", "boot"]);
         }
 
+        procbuild.arg(&self.vm_config_path);
+
+        log_command(&mut log, &procbuild)?;
+
         let child = procbuild
-            .arg(&self.vm_config_path)
             .stdout(log.try_clone()?)
             .stderr(log.try_clone()?)
             .spawn()?;
