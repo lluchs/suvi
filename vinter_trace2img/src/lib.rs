@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Error};
+use std::io::{BufRead, BufReader, Error, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -352,6 +352,7 @@ impl GenericCrashImageGenerator {
 
         check_and_remove_file(&log_file).context("could not delete existing trace2img.log")?;
         let log = File::create(log_file).context("could not create trace2img.log")?;
+        writeln!(&log, "{:=<80}\n", "Setup ")?;
 
         check_and_create_dir(&gcov_dir).context("could not create gcov directory")?;
 
@@ -367,7 +368,8 @@ impl GenericCrashImageGenerator {
                 .arg(img.as_os_str())
                 .arg("1G")
                 .stdout(log.try_clone()?)
-                .status()?;
+                .status()
+                .context("could not run qemu-img")?;
             if !status.success() {
                 bail!("qemu-img failed with status {}", status);
             }
@@ -454,6 +456,7 @@ impl GenericCrashImageGenerator {
     /// Start a VM and trace test execution.
     pub fn trace_pre_failure(&mut self) -> Result<()> {
         self.timing_start_trace = Instant::now();
+        writeln!(&self.log, "\n{:=<80}\n", "Pre-failure tracing ")?;
 
         let (covext_dir, covext_cmd) = self.create_covext_cmd()?;
 
@@ -502,6 +505,11 @@ impl GenericCrashImageGenerator {
 
     /// Trace recovery of a crash image, for use in the cross-failure heuristic.
     pub fn trace_recovery(&self, crash_img_hash: &CrashImageHash) -> Result<PathBuf> {
+        writeln!(
+            &self.log,
+            "\n{:=<80}\nImage: {}\n",
+            "Recovery tracing ", crash_img_hash
+        )?;
         let (covext_dir, covext_cmd) = self.create_covext_cmd()?;
 
         let cmd = self
@@ -598,6 +606,15 @@ impl GenericCrashImageGenerator {
         );
         let cmd_output_path = self.crash_image_state_path(&crash_img.hash, "state.txt");
         let trace_path = self.crash_image_state_path(&crash_img.hash, "trace.bin");
+        let log_path = self.crash_image_state_path(&crash_img.hash, "log");
+
+        let log = File::create(log_path).context("could not create log file")?;
+        writeln!(
+            &log,
+            "{:=<80}\nImage: {}\n",
+            "State extraction ", crash_img.hash
+        )?;
+
         let mut procbuild = trace_command()?;
         procbuild
             .arg("--qcow")
@@ -621,8 +638,8 @@ impl GenericCrashImageGenerator {
 
         let child = procbuild
             .arg(&self.vm_config_path)
-            .stdout(self.log.try_clone()?)
-            .stderr(self.log.try_clone()?)
+            .stdout(log.try_clone()?)
+            .stderr(log.try_clone()?)
             .spawn()?;
         return Ok((cmd_output_path, trace_path, child, covext_dir));
     }
@@ -745,7 +762,7 @@ impl GenericCrashImageGenerator {
                             if !success {
                                 if !self.fail_recovery_silent {
                                     // Ignore errors here, state extraction will most likely also fail later on.
-                                    println!("Recovery for crash image {:?} failed", hash);
+                                    println!("Recovery for crash image {} failed", hash);
                                 }
                                 self.failed_recovery_count += 1;
                             }

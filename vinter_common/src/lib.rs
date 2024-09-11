@@ -113,8 +113,8 @@ impl PartialOrd for SemanticStateHash {
 }
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy, Serialize, Deserialize)]
-
 pub struct CrashImageHash(#[serde(with = "hash_format")] blake3::Hash);
+
 impl CrashImageHash {
     pub fn new(hash: blake3::Hash) -> CrashImageHash {
         CrashImageHash(hash)
@@ -133,6 +133,12 @@ impl Ord for CrashImageHash {
 impl PartialOrd for CrashImageHash {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.get_hash().to_hex().to_string().cmp(&other.get_hash().to_hex().to_string()))
+    }
+}
+
+impl std::fmt::Display for CrashImageHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> Result<(), std::fmt::Error> {
+        write!(f, "{}", self.0.to_hex())
     }
 }
 
