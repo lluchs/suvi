@@ -941,10 +941,15 @@ impl ResultAnalyzer {
                 continue;
             }
 
-            let cp = checkpoint_first_fence
-                .get(&(checkpoint + 1))
-                .unwrap()
-                .clone();
+            let cp = if let Some(cp) = checkpoint_first_fence.get(&(checkpoint + 1)) {
+                cp.clone()
+            } else {
+                println!(
+                    "{}",
+                    format!("no first fence for checkpoint {}", checkpoint + 1).red()
+                );
+                continue;
+            };
 
             let mut modded_states = states.clone();
 
