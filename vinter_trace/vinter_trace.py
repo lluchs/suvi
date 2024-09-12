@@ -52,6 +52,7 @@ class PersistentMemoryTracer(ContextManager):
 
     def __exit__(self, exc_type, exc_value, traceback) -> None:
         # note that this class is supposed to be used only once in a `with` statement, we currently don't enforce this
+        self.panda.panda_finish()
         if hasattr(self, 'qcow_tmp'):
             self.qcow_tmp.close()
 
