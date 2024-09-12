@@ -32,7 +32,7 @@ mod set;
 pub use image::{MemoryImage, MemoryImageMmap, MemoryImageVec};
 
 mod pmem;
-pub use pmem::{LineGranularity, X86PersistentMemory};
+pub use pmem::{X86PersistentMemory, CACHELINE_SIZE};
 
 pub mod config;
 
@@ -757,8 +757,6 @@ impl GenericCrashImageGenerator {
             CrashImageGenerator::Heuristic | CrashImageGenerator::None => {
                 // 3. with subsets chosen randomly or by heuristic
                 if let HeuristicState::NotConsidered = fully_persisted_img.heuristic {
-                    let line_granularity: usize = mem.line_granularity().into();
-
                     let unpersisted_reads_lines: Vec<usize> =
                         if let CrashImageGenerator::Heuristic = self.generator_config {
                             let hash = fully_persisted_img.hash;
@@ -777,9 +775,8 @@ impl GenericCrashImageGenerator {
                                         success = true;
                                     }
                                     TraceEntry::Read { address, size, .. } => {
-                                        let min_line_number = address / line_granularity;
-                                        let max_line_number =
-                                            (address + size - 1) / line_granularity;
+                                        let min_line_number = address / CACHELINE_SIZE;
+                                        let max_line_number = (address + size - 1) / CACHELINE_SIZE;
                                         for line_number in min_line_number..=max_line_number {
                                             if let Some(line) =
                                                 mem.unpersisted_content.get(&line_number)
@@ -879,7 +876,7 @@ impl GenericCrashImageGenerator {
                                     .zip(partial_write_indices.iter().copied())
                                 {
                                     subset_persisted_mem.clwb(
-                                        line_number * line_granularity,
+                                        line_number * CACHELINE_SIZE,
                                         Some(*flush_writes_limit),
                                     );
                                     subset_persisted_mem.fence_line(line_number);
@@ -981,14 +978,7 @@ impl GenericCrashImageGenerator {
             self.vm_config.vm.pmem_len.try_into().unwrap(),
             orig_img,
         )?;
-        let mem = X86PersistentMemory::new(
-            image,
-            if !self.vm_config.vm.wine_workaround {
-                LineGranularity::Word
-            } else {
-                LineGranularity::Cacheline
-            },
-        )?;
+        let mem = X86PersistentMemory::new(image)?;
         let mut replayer = MemoryReplayer::new(mem);
 
         // grab a reference to the memory so that we can access it while processing the trace

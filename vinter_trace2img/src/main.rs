@@ -17,8 +17,8 @@ use serde::Serialize;
 use vinter_common::Mmss;
 
 use vinter_trace2img::{
-    CrashImageGenerator, GenericCrashImageGenerator, LineGranularity, MemoryImage, MemoryImageMmap,
-    MemoryReplayer, PartialRerunConfig, X86PersistentMemory,
+    CrashImageGenerator, GenericCrashImageGenerator, MemoryImage, MemoryImageMmap, MemoryReplayer,
+    PartialRerunConfig, X86PersistentMemory,
 };
 
 #[derive(Parser)]
@@ -112,7 +112,7 @@ async fn main() -> Result<()> {
             output,
         } => {
             let image = MemoryImageMmap::new(pmem_len)?;
-            let mem = X86PersistentMemory::new(image, LineGranularity::Word)?;
+            let mem = X86PersistentMemory::new(image)?;
             let mut replayer = MemoryReplayer::new(mem);
             let f = File::open(trace).context("could not open trace file")?;
             let mut reader = BufReader::new(f);

@@ -76,36 +76,21 @@ impl OrderedWriteLine {
     }
 }
 
-pub enum LineGranularity {
-    Word,
-    Cacheline,
-}
-
-impl std::convert::From<LineGranularity> for usize {
-    fn from(lg: LineGranularity) -> usize {
-        match lg {
-            LineGranularity::Word => 8,
-            LineGranularity::Cacheline => 64,
-        }
-    }
-}
+pub const CACHELINE_SIZE: usize = 64;
 
 pub struct X86PersistentMemory {
     pub image: MemoryImageMmap,
     pending_lines: HashSet<usize>,
-    /// maps line number (== address / line_granularity) to OrderedWriteLine
+    /// maps line number (== address / CACHELINE_SIZE) to OrderedWriteLine
     pub unpersisted_content: HashMap<usize, OrderedWriteLine>,
-    /// 8 or 64
-    line_granularity: usize,
 }
 
 impl X86PersistentMemory {
-    pub fn new(image: MemoryImageMmap, line_granularity: LineGranularity) -> Result<Self> {
+    pub fn new(image: MemoryImageMmap) -> Result<Self> {
         Ok(X86PersistentMemory {
             image,
             pending_lines: HashSet::new(),
             unpersisted_content: HashMap::new(),
-            line_granularity: line_granularity.into(),
         })
     }
 
@@ -115,7 +100,6 @@ impl X86PersistentMemory {
             image: self.image.try_clone()?,
             pending_lines: self.pending_lines.clone(),
             unpersisted_content: self.unpersisted_content.clone(),
-            line_granularity: self.line_granularity,
         })
     }
 
@@ -125,14 +109,6 @@ impl X86PersistentMemory {
 
     pub fn pmem_len(&self) -> usize {
         self.image.len()
-    }
-
-    pub fn line_granularity(&self) -> LineGranularity {
-        match self.line_granularity {
-            8 => LineGranularity::Word,
-            64 => LineGranularity::Cacheline,
-            other => panic!("BUG: invalid line granularity {}", other),
-        }
     }
 
     pub fn write(&mut self, address: usize, value: &[u8], non_temporal: bool, metadata: &Metadata) {
@@ -152,7 +128,7 @@ impl X86PersistentMemory {
         };
 
         for address_range in split_address_ranges {
-            let line_number = address_range.start / self.line_granularity;
+            let line_number = address_range.start / CACHELINE_SIZE;
             let line = self
                 .unpersisted_content
                 .entry(line_number)
@@ -175,8 +151,8 @@ impl X86PersistentMemory {
     // TODO: what do we need flush_writes_limit for?
     pub fn clwb(&mut self, address: usize, flush_writes_limit: Option<usize>) {
         let cache_line_base = (address >> 6) << 6;
-        for a in (cache_line_base..(cache_line_base + 64)).step_by(self.line_granularity) {
-            let line_number = a / self.line_granularity;
+        for a in (cache_line_base..(cache_line_base + 64)).step_by(CACHELINE_SIZE) {
+            let line_number = a / CACHELINE_SIZE;
             if let Some(line) = self.unpersisted_content.get_mut(&line_number) {
                 self.pending_lines.insert(line_number);
                 if let Some(limit) = flush_writes_limit {
@@ -215,7 +191,7 @@ impl X86PersistentMemory {
     /// Reads current value from memory (independent of persistency semantics).
     /// Note: result is only correct if it fits in one line (size and alignment).
     pub fn read(&self, address: usize, size: usize) -> Vec<u8> {
-        let line_number = address / self.line_granularity;
+        let line_number = address / CACHELINE_SIZE;
         assert!(address + size <= self.image.len());
         let range = address..(address + size);
         let mut content: Vec<u8> = self.image[range.clone()].into();
@@ -238,7 +214,7 @@ impl X86PersistentMemory {
     pub fn persist_unpersisted(&mut self) {
         let lines: Vec<usize> = self.unpersisted_content.keys().copied().collect();
         for line_number in lines {
-            self.clwb(line_number * self.line_granularity, None);
+            self.clwb(line_number * CACHELINE_SIZE, None);
         }
         self.fence();
         assert!(self.unpersisted_content.is_empty());
