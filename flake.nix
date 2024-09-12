@@ -3,16 +3,16 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    rust-overlay = {
-      url = "github:oxalica/rust-overlay";
+    fenix = {
+      url = "github:nix-community/fenix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
 
-  outputs = { self, nixpkgs, rust-overlay }:
+  outputs = { self, nixpkgs, fenix }:
   let
     system = "x86_64-linux";
-    overlays = [ (import rust-overlay) ];
+    overlays = [ fenix.overlays.default ];
     pkgs = import nixpkgs { inherit system overlays; };
   in
   {
@@ -22,10 +22,12 @@
       ];
       buildInputs = with pkgs; [
         # Suvi
-        (rust-bin.stable.latest.default.override {
-          extensions = [ "rust-analyzer" ];
-          targets = [ "x86_64-unknown-linux-gnu" "x86_64-unknown-linux-musl" ];
-        })
+        (pkgs.fenix.combine (with pkgs.fenix; [
+          stable.defaultToolchain
+          stable.rust-src
+          stable.rust-analyzer
+          targets.x86_64-unknown-linux-musl.stable.rust-std
+        ]))
         qemu-utils
         python3Packages.pyyaml
         glibc
