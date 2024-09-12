@@ -484,7 +484,7 @@ impl GenericCrashImageGenerator {
 
         let (covext_dir, covext_cmd) = self.create_covext_cmd()?;
 
-        let cmd = format!("cat /proc/uptime; cat /proc/uptime; cat /proc/uptime; {prefix} && hypercall start && {suffix} && hypercall success; cat /proc/uptime; {covext}",
+        let cmd = format!("cat /proc/uptime; cat /proc/uptime; cat /proc/uptime; hypercall start && {prefix} && {suffix} && hypercall success; cat /proc/uptime; {covext}",
             prefix = self.vm_config.commands.get("trace_cmd_prefix").ok_or_else(|| anyhow!("missing trace_cmd_prefix in VM configuration"))?,
             suffix = self.test_config.trace_cmd_suffix, covext = covext_cmd);
         let metadata_arg = if self.stacktrace {
