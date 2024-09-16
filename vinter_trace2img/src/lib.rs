@@ -679,6 +679,52 @@ impl GenericCrashImageGenerator {
         return Ok((cmd_output_path, trace_path, child, covext_dir));
     }
 
+    /// Run recovery on the given crash image to obtain the accessed cache lines.
+    fn reads_heuristic(
+        &mut self,
+        hash: &CrashImageHash,
+        mem: &X86PersistentMemory,
+    ) -> Result<Vec<usize>> {
+        let mut success = false;
+        let mut unpersisted_reads_lines: HashSet<usize> = HashSet::new();
+        let trace_path = self.trace_recovery(hash).context("recovery trace failed")?;
+        let trace_file = File::open(trace_path).context("could not open recovery trace file")?;
+        for entry in trace::parse_trace_file_bin(BufReader::new(trace_file)) {
+            match entry? {
+                TraceEntry::Hypercall { action, .. } if action == "success" => {
+                    success = true;
+                }
+                TraceEntry::Read { address, size, .. } => {
+                    let min_line_number = address / CACHELINE_SIZE;
+                    let max_line_number = (address + size - 1) / CACHELINE_SIZE;
+                    for line_number in min_line_number..=max_line_number {
+                        if let Some(line) = mem.unpersisted_content.get(&line_number) {
+                            if line.overlaps_access(address, size) {
+                                unpersisted_reads_lines.insert(line_number);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !success {
+            if !self.fail_recovery_silent {
+                // Ignore errors here, state extraction will most likely also fail later on.
+                println!("Recovery for crash image {} failed", hash);
+            }
+            self.failed_recovery_count += 1;
+        }
+        // unwrap: will never panic since we inserted the image above.
+        self.crash_images.get_mut(hash).unwrap().heuristic = HeuristicState::HeuristicApplied {
+            heuristic_images: Vec::new(),
+            modified_lines: mem.unpersisted_content.len(),
+            read_lines: unpersisted_reads_lines.len(),
+        };
+
+        Ok(unpersisted_reads_lines.drain().collect())
+    }
+
     fn insert_crash_image(
         &mut self,
         fence_id: usize,
@@ -759,56 +805,7 @@ impl GenericCrashImageGenerator {
                 if let HeuristicState::NotConsidered = fully_persisted_img.heuristic {
                     let unpersisted_reads_lines: Vec<usize> =
                         if let CrashImageGenerator::Heuristic = self.generator_config {
-                            let hash = fully_persisted_img.hash;
-                            let mut success = false;
-                            // trace2img.py tracks these only for statistic purposes
-                            // let mut unpersisted_reads: HashSet<(usize, usize)> = HashSet::new();
-                            let mut unpersisted_reads_lines: HashSet<usize> = HashSet::new();
-                            let trace_path = self
-                                .trace_recovery(&hash)
-                                .context("recovery trace failed")?;
-                            let trace_file = File::open(trace_path)
-                                .context("could not open recovery trace file")?;
-                            for entry in trace::parse_trace_file_bin(BufReader::new(trace_file)) {
-                                match entry? {
-                                    TraceEntry::Hypercall { action, .. } if action == "success" => {
-                                        success = true;
-                                    }
-                                    TraceEntry::Read { address, size, .. } => {
-                                        let min_line_number = address / CACHELINE_SIZE;
-                                        let max_line_number = (address + size - 1) / CACHELINE_SIZE;
-                                        for line_number in min_line_number..=max_line_number {
-                                            if let Some(line) =
-                                                mem.unpersisted_content.get(&line_number)
-                                            {
-                                                if line.overlaps_access(address, size) {
-                                                    // unpersisted_reads.insert((address, size));
-                                                    unpersisted_reads_lines.insert(line_number);
-                                                }
-                                            }
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            if !success {
-                                if !self.fail_recovery_silent {
-                                    // Ignore errors here, state extraction will most likely also fail later on.
-                                    println!("Recovery for crash image {} failed", hash);
-                                }
-                                self.failed_recovery_count += 1;
-                            }
-                            // unwrap: will never panic since we inserted the image above.
-                            self.crash_images
-                                .get_mut(&fully_persisted_img_hash)
-                                .unwrap()
-                                .heuristic = HeuristicState::HeuristicApplied {
-                                heuristic_images: Vec::new(),
-                                modified_lines: mem.unpersisted_content.len(),
-                                read_lines: unpersisted_reads_lines.len(),
-                            };
-
-                            unpersisted_reads_lines.drain().collect()
+                            self.reads_heuristic(&fully_persisted_img_hash, &fully_persisted_mem)?
                         } else {
                             // Without heuristic, consider all modified lines.
                             fully_persisted_img.heuristic = HeuristicState::AllConsidered {
