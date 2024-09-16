@@ -25,52 +25,56 @@ impl MemoryWrite {
 }
 
 #[derive(Clone)]
-pub struct OrderedWriteLine {
-    writes: Vec<MemoryWrite>,
-    /// everything up until but excluding this index has been marked for flushing
+pub struct DirtyCacheLine {
+    /// Weakly ordered non-temporal stores.
+    unordered_writes: Vec<MemoryWrite>,
+    /// Strongly ordered writes to cache.
+    ordered_writes: Vec<MemoryWrite>,
+    /// everything up until but excluding this index in `ordered_writes` has been marked for flushing
     flushed_index: usize,
 }
 
-impl Default for OrderedWriteLine {
+impl Default for DirtyCacheLine {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl OrderedWriteLine {
+impl DirtyCacheLine {
     pub fn new() -> Self {
-        OrderedWriteLine {
-            writes: Vec::new(),
+        DirtyCacheLine {
+            unordered_writes: Vec::new(),
+            ordered_writes: Vec::new(),
             flushed_index: 0,
         }
     }
 
     pub fn flush_all(&mut self) {
-        self.flushed_index = self.writes.len();
+        self.flushed_index = self.ordered_writes.len();
     }
 
     pub fn all_writes(&self) -> &[MemoryWrite] {
-        &self.writes
+        &self.ordered_writes
     }
 
     pub fn flushed_writes(&self) -> &[MemoryWrite] {
-        &self.writes[0..self.flushed_index]
+        &self.ordered_writes[0..self.flushed_index]
     }
 
     pub fn unflushed_writes(&self) -> &[MemoryWrite] {
-        &self.writes[self.flushed_index..]
+        &self.ordered_writes[self.flushed_index..]
     }
 
-    pub fn drain_flushed_writes(&mut self) -> std::vec::Drain<'_, MemoryWrite> {
+    fn drain_flushed_writes(&mut self) -> std::vec::Drain<'_, MemoryWrite> {
         let idx = self.flushed_index;
         self.flushed_index = 0;
-        self.writes.drain(0..idx)
+        self.ordered_writes.drain(0..idx)
     }
 
     /// Do any pending writes overlap with an access at the specified address and size?
     pub fn overlaps_access(&self, address: usize, size: usize) -> bool {
         let access_range = address..(address + size);
-        self.writes
+        self.ordered_writes
             .iter()
             .any(|w| !range_overlap(&w.address_range(), &access_range).is_empty())
     }
@@ -82,7 +86,9 @@ pub struct X86PersistentMemory {
     pub image: MemoryImageMmap,
     pending_lines: HashSet<usize>,
     /// maps line number (== address / CACHELINE_SIZE) to OrderedWriteLine
-    pub unpersisted_content: HashMap<usize, OrderedWriteLine>,
+    pub unpersisted_content: HashMap<usize, DirtyCacheLine>,
+    /// eADR simulation: strongly ordered cached writes
+    pub global_ordered_writes: Vec<MemoryWrite>,
 }
 
 impl X86PersistentMemory {
@@ -91,6 +97,7 @@ impl X86PersistentMemory {
             image,
             pending_lines: HashSet::new(),
             unpersisted_content: HashMap::new(),
+            global_ordered_writes: Vec::new(),
         })
     }
 
@@ -100,6 +107,7 @@ impl X86PersistentMemory {
             image: self.image.try_clone()?,
             pending_lines: self.pending_lines.clone(),
             unpersisted_content: self.unpersisted_content.clone(),
+            global_ordered_writes: self.global_ordered_writes.clone(),
         })
     }
 
@@ -132,18 +140,22 @@ impl X86PersistentMemory {
             let line = self
                 .unpersisted_content
                 .entry(line_number)
-                .or_insert_with(OrderedWriteLine::new);
-            line.writes.push(MemoryWrite {
+                .or_insert_with(DirtyCacheLine::new);
+            let write = MemoryWrite {
                 address_start: address_range.start,
                 value: value[(address_range.start - address)..(address_range.end - address)].into(),
                 metadata: metadata.clone(),
-            });
+            };
 
-            // approximation of non-temporal stores
             if non_temporal {
+                // Note: NT-stores to a line present in the caches will cause an eviction.
+                // However, due to the weak ordering of NT-stores, this behavior is not well-defined.
+                // To be conservative, we thus do not treat NT-stores as cache flushes.
+                line.unordered_writes.push(write);
                 self.pending_lines.insert(line_number);
-                // note that for cache line granularity, this is probably not quite correct
-                line.flush_all();
+            } else {
+                line.ordered_writes.push(write.clone());
+                self.global_ordered_writes.push(write);
             }
         }
     }
@@ -165,21 +177,26 @@ impl X86PersistentMemory {
     }
 
     pub fn fence(&mut self) {
-        // A fence consumes all pending lines. Swap in a new set to avoid double borrow of self.
-        let mut pending_lines = HashSet::new();
-        std::mem::swap(&mut pending_lines, &mut self.pending_lines);
+        // A fence consumes all pending lines.
+        let pending_lines = std::mem::take(&mut self.pending_lines);
         for line in pending_lines {
             self.fence_line(line);
         }
+        self.global_ordered_writes.clear();
     }
 
     pub fn fence_line(&mut self, line: usize) {
         if let Some(content) = self.unpersisted_content.get_mut(&line) {
-            assert!(content.flushed_index > 0);
-            for write in content.drain_flushed_writes() {
+            assert!(content.flushed_index > 0 || !content.unordered_writes.is_empty());
+            // Note: We order (weak) NT-stores after all cached stores here.
+            let mut unordered_writes = std::mem::take(&mut content.unordered_writes);
+            for write in content
+                .drain_flushed_writes()
+                .chain(unordered_writes.drain(..))
+            {
                 self.image[write.address_range()].copy_from_slice(&write.value);
             }
-            if content.writes.is_empty() {
+            if content.ordered_writes.is_empty() {
                 self.unpersisted_content.remove(&line);
             }
             self.pending_lines.remove(&line);
@@ -197,7 +214,11 @@ impl X86PersistentMemory {
         let mut content: Vec<u8> = self.image[range.clone()].into();
 
         if let Some(line) = self.unpersisted_content.get(&line_number) {
-            for write in &line.writes {
+            for write in line
+                .ordered_writes
+                .iter()
+                .chain(line.unordered_writes.iter())
+            {
                 let overlap = range_overlap(&range, &write.address_range());
                 if !overlap.is_empty() {
                     content[(overlap.start - address)..(overlap.end - address)].copy_from_slice(
@@ -222,10 +243,13 @@ impl X86PersistentMemory {
     }
 
     pub fn print_unpersisted(&self) {
-        let mut lines: Vec<(&usize, &OrderedWriteLine)> = self.unpersisted_content.iter().collect();
+        let mut lines: Vec<(&usize, &DirtyCacheLine)> = self.unpersisted_content.iter().collect();
         lines.sort_by_key(|(line_number, _)| *line_number);
         for (line_number, line) in lines {
-            println!("unpersisted line {}: {:?}", *line_number, line.writes);
+            println!(
+                "unpersisted line {}:\n  ordered: {:?}\n  unordered: {:?}",
+                *line_number, line.ordered_writes, line.unordered_writes
+            );
         }
     }
 
