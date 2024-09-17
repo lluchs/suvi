@@ -85,10 +85,10 @@ impl MemoryReplayer {
                     let mut mem = self.mem.borrow_mut();
                     match mnemonic.as_ref() {
                         "clwb" => {
-                            mem.clwb(*address, None);
+                            mem.clwb(*address);
                         }
                         "clflush" => {
-                            mem.clwb(*address, None);
+                            mem.clwb(*address);
                             // Note that this fence is not completely correct (in that we may lose
                             // bugs), as clflushes are only ordered among themselves (and some other
                             // things), but *not* among CLFLUSHOPT and CLWB.  However applications

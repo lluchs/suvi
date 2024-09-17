@@ -55,7 +55,7 @@ impl Default for DirtyCacheLine {
 }
 
 impl DirtyCacheLine {
-    pub fn new() -> Self {
+    fn new() -> Self {
         DirtyCacheLine {
             unordered_writes: Vec::new(),
             ordered_writes: Vec::new(),
@@ -63,20 +63,8 @@ impl DirtyCacheLine {
         }
     }
 
-    pub fn flush_all(&mut self) {
+    fn flush_all(&mut self) {
         self.flushed_index = self.ordered_writes.len();
-    }
-
-    pub fn all_writes(&self) -> &[MemoryWrite] {
-        &self.ordered_writes
-    }
-
-    pub fn flushed_writes(&self) -> &[MemoryWrite] {
-        &self.ordered_writes[0..self.flushed_index]
-    }
-
-    pub fn unflushed_writes(&self) -> &[MemoryWrite] {
-        &self.ordered_writes[self.flushed_index..]
     }
 
     fn drain_flushed_writes(&mut self) -> std::vec::Drain<'_, MemoryWrite> {
@@ -90,6 +78,7 @@ impl DirtyCacheLine {
         let access_range = address..(address + size);
         self.ordered_writes
             .iter()
+            .chain(self.unordered_writes.iter())
             .any(|w| !range_overlap(&w.address_range(), &access_range).is_empty())
     }
 }
@@ -105,7 +94,7 @@ pub struct X86PersistentMemory {
     pending_lines: HashSet<usize>,
     /// Counter for global ordering of cached writes.
     write_counter: u64,
-    /// maps line number (== address / CACHELINE_SIZE) to OrderedWriteLine
+    /// maps line number (== address / CACHELINE_SIZE) to dirty cache line
     pub unpersisted_content: HashMap<usize, DirtyCacheLine>,
     /// eADR simulation: strongly ordered cached writes
     pub global_ordered_writes: Vec<MemoryWrite>,
@@ -144,8 +133,6 @@ impl X86PersistentMemory {
     }
 
     pub fn write(&mut self, address: usize, value: &[u8], non_temporal: bool, metadata: &Metadata) {
-        // test to see if we even get larger stores
-        assert!(matches!(value.len(), 1 | 2 | 4 | 8));
         let address_stop = address + value.len();
         let split_address_ranges = {
             let start = address - address % 8;
@@ -161,10 +148,15 @@ impl X86PersistentMemory {
 
         for address_range in split_address_ranges {
             let line_number = address_range.start / CACHELINE_SIZE;
-            let line = self
-                .unpersisted_content
-                .entry(line_number)
-                .or_insert_with(DirtyCacheLine::new);
+            let line_address = line_number * CACHELINE_SIZE;
+            // Macro to avoid holding a mutable borrow to `self`.
+            macro_rules! get_line {
+                () => {
+                    self.unpersisted_content
+                        .entry(line_number)
+                        .or_insert_with(DirtyCacheLine::new)
+                };
+            }
             let write = MemoryWrite {
                 address_start: address_range.start,
                 value: value[(address_range.start - address)..(address_range.end - address)].into(),
@@ -174,72 +166,122 @@ impl X86PersistentMemory {
             self.write_counter += 1;
 
             if non_temporal {
-                // Note: NT-stores to a line present in the caches will cause an eviction.
-                // However, due to the weak ordering of NT-stores, this behavior is not well-defined.
-                // To be conservative, we thus do not treat NT-stores as cache flushes.
-                line.unordered_writes.push(write);
+                // NT-stores to a line present in the caches will cause an eviction.
+                // Convert previous cached writes to a fake NT store so that NT crash images have the correct contents.
+                if !get_line!().ordered_writes.is_empty() {
+                    let fake_write = MemoryWrite {
+                        address_start: line_address,
+                        value: self.read(line_address, CACHELINE_SIZE),
+                        metadata: Metadata::default(),
+                        counter: self.write_counter,
+                    };
+                    let line = get_line!();
+                    line.unordered_writes.push(fake_write);
+                    line.ordered_writes.clear();
+                    line.flushed_index = 0;
+                }
+                get_line!().unordered_writes.push(write);
                 self.pending_lines.insert(line_number);
             } else {
-                match self.options.cache_mode {
-                    CacheMode::Volatile => line.ordered_writes.push(write.clone()),
-                    CacheMode::Persistent => self.global_ordered_writes.push(write),
+                // Cached writes after NT stores force an ordering of the NT stores as well.
+                // Clear NT stores and insert them as flushed 8 byte ordered stores.
+                if !get_line!().unordered_writes.is_empty() {
+                    let data = self.read(line_address, CACHELINE_SIZE);
+                    get_line!().unordered_writes.clear();
+                    self.write(line_address, &data, false, &Metadata::default());
+                    get_line!().flush_all();
+                }
+                let line = get_line!();
+                line.ordered_writes.push(write.clone());
+                if self.options.cache_mode == CacheMode::Persistent {
+                    self.global_ordered_writes.push(write);
+                    line.flush_all();
+                    self.pending_lines.insert(line_number);
                 }
             }
         }
     }
 
-    // TODO: what do we need flush_writes_limit for?
-    pub fn clwb(&mut self, address: usize, flush_writes_limit: Option<usize>) {
+    pub fn clwb(&mut self, address: usize) {
         let line_number = address / CACHELINE_SIZE;
         if let Some(line) = self.unpersisted_content.get_mut(&line_number) {
             self.pending_lines.insert(line_number);
-            if let Some(limit) = flush_writes_limit {
-                line.flushed_index = limit;
-            } else {
-                line.flush_all();
-            }
+            line.flush_all();
         }
     }
 
     pub fn fence(&mut self) {
         // A fence consumes all pending lines.
         let pending_lines = std::mem::take(&mut self.pending_lines);
-        for line in pending_lines {
-            self.fence_line(line);
+        for line_number in pending_lines {
+            self.fence_line(line_number);
         }
-        for write in self.global_ordered_writes.drain(..) {
-            write.apply_to(&mut self.image);
-        }
+        // We keep track of ordered lines at cache line level as well, so we can just clear here.
+        self.global_ordered_writes.clear();
     }
 
-    pub fn fence_line(&mut self, line: usize) {
-        if let Some(content) = self.unpersisted_content.get_mut(&line) {
-            assert!(content.flushed_index > 0 || !content.unordered_writes.is_empty());
+    fn fence_line(&mut self, line_number: usize) {
+        if let Some(line) = self.unpersisted_content.get_mut(&line_number) {
+            assert!(line.flushed_index > 0 || !line.unordered_writes.is_empty());
             // Note: We order (weak) NT-stores after all cached stores here.
-            let mut unordered_writes = std::mem::take(&mut content.unordered_writes);
-            for write in content
+            let mut unordered_writes = std::mem::take(&mut line.unordered_writes);
+            for write in line
                 .drain_flushed_writes()
                 .chain(unordered_writes.drain(..))
             {
                 write.apply_to(&mut self.image);
             }
-            if content.ordered_writes.is_empty() {
-                self.unpersisted_content.remove(&line);
+            if line.ordered_writes.is_empty() {
+                self.unpersisted_content.remove(&line_number);
             }
-            self.pending_lines.remove(&line);
+            self.pending_lines.remove(&line_number);
         } else {
             unreachable!();
         }
     }
 
+    /// Read bytes within a single cache line.
+    pub fn read(&self, address: usize, size: usize) -> Vec<u8> {
+        let line_number = address / CACHELINE_SIZE;
+        assert!(
+            address + size <= self.image.len(),
+            "read is within the image"
+        );
+        assert!(
+            (address + size - 1) / CACHELINE_SIZE == line_number,
+            "read does not cross cache lines"
+        );
+        let range = address..(address + size);
+        let mut content: Vec<u8> = self.image[range.clone()].into();
+
+        if let Some(line) = self.unpersisted_content.get(&line_number) {
+            for write in line
+                .ordered_writes
+                .iter()
+                .chain(line.unordered_writes.iter())
+            {
+                let overlap = range_overlap(&range, &write.address_range());
+                if !overlap.is_empty() {
+                    content[(overlap.start - address)..(overlap.end - address)].copy_from_slice(
+                        &write.value[(overlap.start - write.address_start)
+                            ..(overlap.end - write.address_start)],
+                    );
+                }
+            }
+        }
+
+        content
+    }
+
     pub fn persist_unpersisted(&mut self) {
         let lines: Vec<usize> = self.unpersisted_content.keys().copied().collect();
         for line_number in lines {
-            self.clwb(line_number * CACHELINE_SIZE, None);
+            self.clwb(line_number * CACHELINE_SIZE);
         }
         self.fence();
         assert!(self.unpersisted_content.is_empty());
         assert!(self.pending_lines.is_empty());
+        assert!(self.global_ordered_writes.is_empty());
     }
 
     pub fn print_unpersisted(&self) {
@@ -251,11 +293,6 @@ impl X86PersistentMemory {
                 *line_number, line.ordered_writes, line.unordered_writes
             );
         }
-    }
-
-    /// Hash the memory contents with blake3.
-    pub fn blake3(&self) -> blake3::Hash {
-        blake3::hash(&self.image)
     }
 
     /// Generate crash images that can occur on an eADR system (persistent caches).
