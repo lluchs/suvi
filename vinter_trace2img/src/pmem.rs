@@ -3,7 +3,10 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use anyhow::Result;
+use vinter_common::CrashPersistenceType;
 
+use crate::config::{CacheMode, CrashImageGeneratorOptions};
+use crate::set::{random_bitvec, random_subsets_limit};
 use crate::{MemoryImage, MemoryImageMmap};
 use vinter_common::trace::Metadata;
 
@@ -12,15 +15,26 @@ pub struct MemoryWrite {
     pub address_start: usize,
     pub value: Vec<u8>,
     pub metadata: Metadata,
+    /// Counter for sorting strongly-ordered cached writes.
+    counter: u64,
 }
 
 impl MemoryWrite {
+    pub fn line(&self) -> usize {
+        self.address_start / CACHELINE_SIZE
+    }
+
     pub fn address_end(&self) -> usize {
         self.address_start + self.value.len()
     }
 
     pub fn address_range(&self) -> Range<usize> {
         self.address_start..self.address_end()
+    }
+
+    /// Apply this write to the given image.
+    pub fn apply_to(&self, image: &mut impl MemoryImage) {
+        image[self.address_range()].copy_from_slice(&self.value);
     }
 }
 
@@ -80,11 +94,17 @@ impl DirtyCacheLine {
     }
 }
 
+/// Size of a x86 cache line.
 pub const CACHELINE_SIZE: usize = 64;
+/// Size of chunks evicted from WC buffers. See Intel manual Vol. 3A, §12.3.1
+const WC_CHUNK_SIZE: usize = 8;
 
 pub struct X86PersistentMemory {
     pub image: MemoryImageMmap,
+    options: CrashImageGeneratorOptions,
     pending_lines: HashSet<usize>,
+    /// Counter for global ordering of cached writes.
+    write_counter: u64,
     /// maps line number (== address / CACHELINE_SIZE) to OrderedWriteLine
     pub unpersisted_content: HashMap<usize, DirtyCacheLine>,
     /// eADR simulation: strongly ordered cached writes
@@ -92,10 +112,12 @@ pub struct X86PersistentMemory {
 }
 
 impl X86PersistentMemory {
-    pub fn new(image: MemoryImageMmap) -> Result<Self> {
+    pub fn new(image: MemoryImageMmap, options: CrashImageGeneratorOptions) -> Result<Self> {
         Ok(X86PersistentMemory {
             image,
+            options,
             pending_lines: HashSet::new(),
+            write_counter: 0,
             unpersisted_content: HashMap::new(),
             global_ordered_writes: Vec::new(),
         })
@@ -105,7 +127,9 @@ impl X86PersistentMemory {
     pub fn try_clone(&self) -> Result<Self> {
         Ok(X86PersistentMemory {
             image: self.image.try_clone()?,
+            options: self.options.clone(),
             pending_lines: self.pending_lines.clone(),
+            write_counter: self.write_counter,
             unpersisted_content: self.unpersisted_content.clone(),
             global_ordered_writes: self.global_ordered_writes.clone(),
         })
@@ -145,7 +169,9 @@ impl X86PersistentMemory {
                 address_start: address_range.start,
                 value: value[(address_range.start - address)..(address_range.end - address)].into(),
                 metadata: metadata.clone(),
+                counter: self.write_counter,
             };
+            self.write_counter += 1;
 
             if non_temporal {
                 // Note: NT-stores to a line present in the caches will cause an eviction.
@@ -154,24 +180,23 @@ impl X86PersistentMemory {
                 line.unordered_writes.push(write);
                 self.pending_lines.insert(line_number);
             } else {
-                line.ordered_writes.push(write.clone());
-                self.global_ordered_writes.push(write);
+                match self.options.cache_mode {
+                    CacheMode::Volatile => line.ordered_writes.push(write.clone()),
+                    CacheMode::Persistent => self.global_ordered_writes.push(write),
+                }
             }
         }
     }
 
     // TODO: what do we need flush_writes_limit for?
     pub fn clwb(&mut self, address: usize, flush_writes_limit: Option<usize>) {
-        let cache_line_base = (address >> 6) << 6;
-        for a in (cache_line_base..(cache_line_base + 64)).step_by(CACHELINE_SIZE) {
-            let line_number = a / CACHELINE_SIZE;
-            if let Some(line) = self.unpersisted_content.get_mut(&line_number) {
-                self.pending_lines.insert(line_number);
-                if let Some(limit) = flush_writes_limit {
-                    line.flushed_index = limit;
-                } else {
-                    line.flush_all();
-                }
+        let line_number = address / CACHELINE_SIZE;
+        if let Some(line) = self.unpersisted_content.get_mut(&line_number) {
+            self.pending_lines.insert(line_number);
+            if let Some(limit) = flush_writes_limit {
+                line.flushed_index = limit;
+            } else {
+                line.flush_all();
             }
         }
     }
@@ -182,7 +207,9 @@ impl X86PersistentMemory {
         for line in pending_lines {
             self.fence_line(line);
         }
-        self.global_ordered_writes.clear();
+        for write in self.global_ordered_writes.drain(..) {
+            write.apply_to(&mut self.image);
+        }
     }
 
     pub fn fence_line(&mut self, line: usize) {
@@ -194,7 +221,7 @@ impl X86PersistentMemory {
                 .drain_flushed_writes()
                 .chain(unordered_writes.drain(..))
             {
-                self.image[write.address_range()].copy_from_slice(&write.value);
+                write.apply_to(&mut self.image);
             }
             if content.ordered_writes.is_empty() {
                 self.unpersisted_content.remove(&line);
@@ -203,33 +230,6 @@ impl X86PersistentMemory {
         } else {
             unreachable!();
         }
-    }
-
-    /// Reads current value from memory (independent of persistency semantics).
-    /// Note: result is only correct if it fits in one line (size and alignment).
-    pub fn read(&self, address: usize, size: usize) -> Vec<u8> {
-        let line_number = address / CACHELINE_SIZE;
-        assert!(address + size <= self.image.len());
-        let range = address..(address + size);
-        let mut content: Vec<u8> = self.image[range.clone()].into();
-
-        if let Some(line) = self.unpersisted_content.get(&line_number) {
-            for write in line
-                .ordered_writes
-                .iter()
-                .chain(line.unordered_writes.iter())
-            {
-                let overlap = range_overlap(&range, &write.address_range());
-                if !overlap.is_empty() {
-                    content[(overlap.start - address)..(overlap.end - address)].copy_from_slice(
-                        &write.value[(overlap.start - write.address_start)
-                            ..(overlap.end - write.address_end())],
-                    );
-                }
-            }
-        }
-
-        content
     }
 
     pub fn persist_unpersisted(&mut self) {
@@ -256,6 +256,176 @@ impl X86PersistentMemory {
     /// Hash the memory contents with blake3.
     pub fn blake3(&self) -> blake3::Hash {
         blake3::hash(&self.image)
+    }
+
+    /// Generate crash images that can occur on an eADR system (persistent caches).
+    pub fn generate_eadr_crash_images(
+        &self,
+        include_lines: HashSet<usize>,
+        mut yield_image: impl FnMut(&MemoryImageMmap, CrashPersistenceType) -> Result<()>,
+    ) -> Result<()> {
+        // Generate a crash image for each write in sequence if it is read by the recovery.
+        let mut image = self.image.try_clone()?;
+        for (i, write) in self.global_ordered_writes.iter().enumerate() {
+            write.apply_to(&mut image);
+            if include_lines.contains(&(write.address_start / CACHELINE_SIZE)) {
+                let crash_persistence_type = CrashPersistenceType::StrictSubsetPersisted {
+                    strict_subset_lines: None,
+                    write_limit: Some(i + 1),
+                    // Dirty lines are all lines touched by later writes.
+                    dirty_lines: (&self.global_ordered_writes[(i + 1)..])
+                        .iter()
+                        .map(|w| w.line())
+                        .collect::<HashSet<_>>()
+                        .drain()
+                        .collect(),
+                };
+                yield_image(&image, crash_persistence_type)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Generate crash images for weakly-ordered NT stores.
+    pub fn generate_unordered_store_crash_images(
+        &self,
+        include_lines: HashSet<usize>,
+        rng: &mut fastrand::Rng,
+        mut yield_image: impl FnMut(&MemoryImageMmap, CrashPersistenceType) -> Result<()>,
+    ) -> Result<()> {
+        // Filter out lines that do not contain unordered stores.
+        let include_lines: Vec<usize> = include_lines
+            .iter()
+            .copied()
+            .filter(|line| {
+                !self
+                    .unpersisted_content
+                    .get(line)
+                    .unwrap()
+                    .unordered_writes
+                    .is_empty()
+            })
+            .collect();
+        // Select random subsets of lines with NT stores.
+        let random_subsets =
+            random_subsets_limit(rng, self.options.max_subsets_log2, &include_lines);
+        for lines in random_subsets {
+            let mut image = self.image.try_clone()?;
+            // Assume that there are no overlapping stores (performance!) and apply all writes to that line.
+            for write in lines
+                .iter()
+                .flat_map(|l| self.unpersisted_content[l].unordered_writes.iter())
+            {
+                write.apply_to(&mut image);
+            }
+            let mut dirty_lines: HashSet<usize> = self
+                .unpersisted_content
+                .keys()
+                .copied()
+                .collect::<HashSet<_>>()
+                .difference(&lines.iter().copied().collect())
+                .copied()
+                .collect();
+            let crash_persistence_type = CrashPersistenceType::StrictSubsetPersisted {
+                strict_subset_lines: Some(lines.clone()),
+                write_limit: None,
+                dirty_lines: dirty_lines.iter().copied().collect(),
+            };
+            yield_image(&image, crash_persistence_type)?;
+
+            // Now mutate the image by removing random parts of the write, simulating 8 byte WC chunks.
+            let mutate_bitvec = random_bitvec(rng, lines.len() * WC_CHUNK_SIZE);
+            for idx in mutate_bitvec.iter_ones() {
+                let line_idx = idx / WC_CHUNK_SIZE;
+                let chunk_idx = idx % WC_CHUNK_SIZE;
+                let chunk_addr = line_idx * CACHELINE_SIZE + chunk_idx * WC_CHUNK_SIZE;
+                let mem_range = chunk_addr..(chunk_addr + WC_CHUNK_SIZE);
+                image[mem_range.clone()].copy_from_slice(&self.image[mem_range]);
+                dirty_lines.insert(line_idx);
+            }
+            let crash_persistence_type = CrashPersistenceType::StrictSubsetPersisted {
+                strict_subset_lines: Some(lines.clone()),
+                write_limit: None,
+                dirty_lines: dirty_lines.iter().copied().collect(),
+            };
+            yield_image(&image, crash_persistence_type)?;
+        }
+        Ok(())
+    }
+
+    /// Generate crash images for strongly-ordered cached stores without eADR.
+    pub fn generate_ordered_store_crash_images(
+        &self,
+        include_lines: HashSet<usize>,
+        rng: &mut fastrand::Rng,
+        mut yield_image: impl FnMut(&MemoryImageMmap, CrashPersistenceType) -> Result<()>,
+    ) -> Result<()> {
+        // Filter out lines that do not contain ordered stores.
+        let include_lines: Vec<usize> = include_lines
+            .iter()
+            .copied()
+            .filter(|line| !self.unpersisted_content[line].ordered_writes.is_empty())
+            .collect();
+        // Select random subsets of lines with ordered stores.
+        let random_subsets =
+            random_subsets_limit(rng, self.options.max_subsets_log2, &include_lines);
+        for lines in random_subsets {
+            // Collect all writes to these lines.
+            let mut all_writes: Vec<&MemoryWrite> = lines
+                .iter()
+                .flat_map(|line| self.unpersisted_content[line].ordered_writes.iter())
+                .collect();
+            all_writes.sort_by_key(|w| w.counter);
+
+            // For this sequence of writes to the selected lines, select N cutoffs and yield images with these writes.
+            for write_limit in rng
+                .choose_multiple(
+                    1..(all_writes.len() - 1),
+                    self.options.max_partial_write_count as usize,
+                )
+                .iter()
+                .copied()
+                .chain(std::iter::once(all_writes.len() - 1))
+            {
+                let mut image = self.image.try_clone()?;
+                for write in &all_writes[0..write_limit] {
+                    write.apply_to(&mut image);
+                }
+                let crash_persistence_type = CrashPersistenceType::StrictSubsetPersisted {
+                    strict_subset_lines: Some(lines.clone()),
+                    write_limit: Some(write_limit),
+                    // Dirty lines are all lines that are not (fully) persisted in this image.
+                    // First, all lines that are not in `lines` at all.
+                    dirty_lines: self
+                        .unpersisted_content
+                        .keys()
+                        .copied()
+                        .collect::<HashSet<_>>()
+                        .difference(&lines.iter().copied().collect())
+                        .copied()
+                        .collect::<HashSet<_>>()
+                        // Then, all lines that are partially included (i.e., not with all writes).
+                        .union(
+                            &lines
+                                .iter()
+                                .copied()
+                                .filter(|line| {
+                                    self.unpersisted_content[line]
+                                        .ordered_writes
+                                        .last()
+                                        .unwrap()
+                                        .counter
+                                        > all_writes[write_limit - 1].counter
+                                })
+                                .collect(),
+                        )
+                        .copied()
+                        .collect(),
+                };
+                yield_image(&image, crash_persistence_type)?;
+            }
+        }
+        Ok(())
     }
 }
 

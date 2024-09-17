@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Format of the VM definition.
@@ -18,7 +18,7 @@ pub struct VM {
     pub system_map: String,
     /// Apply WineFS Workarounds
     pub wine_workaround: bool,
-    pub load_pmem : Option<String>,
+    pub load_pmem: Option<String>,
 }
 
 /// Format of the VM configuration file.
@@ -26,4 +26,51 @@ pub struct VM {
 pub struct Config {
     pub commands: HashMap<String, String>,
     pub vm: VM,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum CrashImageGenerator {
+    None,
+    Heuristic,
+    FailurePointTree,
+}
+
+impl std::fmt::Display for CrashImageGenerator {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            CrashImageGenerator::None => write!(f, "None"),
+            CrashImageGenerator::Heuristic => write!(f, "Default"),
+            CrashImageGenerator::FailurePointTree => write!(f, "FPT"),
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum CacheMode {
+    Volatile,
+    Persistent,
+}
+
+/// Crash image generator options.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CrashImageGeneratorOptions {
+    /// The crash image generator algorithm to use.
+    pub algorithm: CrashImageGenerator,
+    /// Are caches persistent?
+    pub cache_mode: CacheMode,
+    /// Order of maximum number of (random) subsets to generate at each fence.
+    pub max_subsets_log2: u32,
+    /// Number of partial write images to generate for each combination of cache lines.
+    pub max_partial_write_count: u32,
+}
+
+impl Default for CrashImageGeneratorOptions {
+    fn default() -> Self {
+        CrashImageGeneratorOptions {
+            algorithm: CrashImageGenerator::Heuristic,
+            cache_mode: CacheMode::Volatile,
+            max_subsets_log2: 4,
+            max_partial_write_count: 5,
+        }
+    }
 }

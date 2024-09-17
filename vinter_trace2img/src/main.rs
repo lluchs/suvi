@@ -7,6 +7,7 @@ use futures_executor::{ThreadPool, ThreadPoolBuilder};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 extern crate alloc;
 use alloc::sync::Arc;
+use vinter_trace2img::config::{CrashImageGenerator, CrashImageGeneratorOptions};
 
 use std::sync::mpsc::channel;
 
@@ -17,8 +18,8 @@ use serde::Serialize;
 use vinter_common::Mmss;
 
 use vinter_trace2img::{
-    CrashImageGenerator, GenericCrashImageGenerator, MemoryImage, MemoryImageMmap, MemoryReplayer,
-    PartialRerunConfig, X86PersistentMemory,
+    GenericCrashImageGenerator, MemoryImage, MemoryImageMmap, MemoryReplayer, PartialRerunConfig,
+    X86PersistentMemory,
 };
 
 #[derive(Parser)]
@@ -112,7 +113,8 @@ async fn main() -> Result<()> {
             output,
         } => {
             let image = MemoryImageMmap::new(pmem_len)?;
-            let mem = X86PersistentMemory::new(image)?;
+            let options = CrashImageGeneratorOptions::default();
+            let mem = X86PersistentMemory::new(image, options)?;
             let mut replayer = MemoryReplayer::new(mem);
             let f = File::open(trace).context("could not open trace file")?;
             let mut reader = BufReader::new(f);
@@ -180,6 +182,10 @@ async fn main() -> Result<()> {
                     }
                 }
             }
+            let generator_options = CrashImageGeneratorOptions {
+                algorithm: gen_config,
+                ..CrashImageGeneratorOptions::default()
+            };
 
             let mut tech_config = gen_config.to_string();
             if kernel_stacktrace {
@@ -208,30 +214,31 @@ async fn main() -> Result<()> {
 
             for single_test in &test_config {
                 let txc = tx.clone();
-                let vm_config_cpy = vm_config.clone();
-                let single_test_cpy = single_test.clone();
-                let real_out_dir_cpy = real_out_dir.clone();
-                let shared_cov_dir_cpy = shared_cov_dir.clone();
-                let tech_config_cpy = tech_config.clone();
+                let vm_config = vm_config.clone();
+                let single_test = single_test.clone();
+                let real_out_dir = real_out_dir.clone();
+                let shared_cov_dir = shared_cov_dir.clone();
+                let tech_config = tech_config.clone();
+                let generator_options = generator_options.clone();
                 let localguard = poolguard.clone();
                 let localpool = pool.clone();
                 let permit = poolguard.clone().acquire_owned().await.unwrap();
 
                 pool.spawn_ok(async move {
                     let result = run_test_combined(
-                        vm_config_cpy,
-                        single_test_cpy,
-                        real_out_dir_cpy,
-                        shared_cov_dir_cpy,
+                        vm_config,
+                        single_test,
+                        real_out_dir,
+                        shared_cov_dir,
                         localpool,
                         localguard,
                         permit,
                         json,
                         kernel_stacktrace,
                         verbose,
-                        gen_config,
+                        generator_options,
                         rerun_config,
-                        tech_config_cpy,
+                        tech_config,
                     )
                     .await;
                     txc.send(result).expect("send failed!");
@@ -257,7 +264,7 @@ async fn run_test_combined(
     json: bool,
     kernel_stacktrace: bool,
     verbose: bool,
-    gen_config: CrashImageGenerator,
+    generator_options: CrashImageGeneratorOptions,
     rerun_config: PartialRerunConfig,
     tech_config: String,
 ) -> Result<GenericCrashImageGenerator> {
@@ -269,7 +276,7 @@ async fn run_test_combined(
         cov_dir,
         json,
         kernel_stacktrace,
-        gen_config,
+        generator_options,
         rerun_config,
     );
     drop(permit);
@@ -293,11 +300,14 @@ fn run_test1(
     cov_dir: Option<PathBuf>,
     json: bool,
     kernel_stacktrace: bool,
-    gen_config: CrashImageGenerator,
+    generator_options: CrashImageGeneratorOptions,
     rerun_config: PartialRerunConfig,
 ) -> Result<(GenericCrashImageGenerator, PathBuf, usize)> {
     let mut fences_log_text = "fences";
-    if matches!(gen_config, CrashImageGenerator::FailurePointTree) {
+    if matches!(
+        generator_options.algorithm,
+        CrashImageGenerator::FailurePointTree
+    ) {
         fences_log_text = "fences with writes";
     }
 
@@ -306,7 +316,7 @@ fn run_test1(
         test_config.clone(),
         output_dir,
         cov_dir,
-        gen_config,
+        generator_options,
         json,
         kernel_stacktrace,
         rerun_config,

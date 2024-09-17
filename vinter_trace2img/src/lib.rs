@@ -9,6 +9,7 @@ use std::process::Command;
 use std::rc::Rc;
 use std::time::Instant;
 
+use config::{CacheMode, CrashImageGenerator, CrashImageGeneratorOptions};
 use tempdir::TempDir;
 
 use futures_executor::ThreadPool;
@@ -18,7 +19,6 @@ use tokio::sync::Semaphore;
 use std::sync::mpsc::channel;
 
 use anyhow::{anyhow, bail, Context, Result};
-use itertools::Itertools;
 
 use vinter_common::fptree::FailurePointTree;
 use vinter_common::trace::{self, TraceEntry};
@@ -108,28 +108,11 @@ impl MemoryReplayer {
 }
 
 #[derive(Copy, Clone)]
-pub enum CrashImageGenerator {
-    None,
-    Heuristic,
-    FailurePointTree,
-}
-
-#[derive(Copy, Clone)]
 pub struct PartialRerunConfig {
     pub full: bool,
     pub trace: bool,
     pub crash_image: bool,
     pub semantic_state: bool,
-}
-
-impl std::fmt::Display for CrashImageGenerator {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self {
-            CrashImageGenerator::None => write!(f, "None"),
-            CrashImageGenerator::Heuristic => write!(f, "Default"),
-            CrashImageGenerator::FailurePointTree => write!(f, "FPT"),
-        }
-    }
 }
 
 /// Tries to find a file with the given name adjacent to our executable.
@@ -189,15 +172,6 @@ fn log_command(mut log: impl Write, cmd: &Command) -> std::io::Result<()> {
 
 // TODO: Make these command-line parameters.
 
-/// How many random subsets of all unflushed lines to consider when generating crash images.
-const MAX_UNPERSISTED_SUBSETS: usize = 20;
-/// log2(MAX_UNPERSISTED_SUBSETS)
-const MAX_UNPERSISTED_SUBSETS_LOG2: usize = 4;
-/// For each random subset, how many (in-order) partial flushes to consider in case of multiple
-/// writes to the same line. Note that the maximum number of generated crash images at one fence is
-/// thus `MAX_UNPERSISTED_SUBSETS * MAX_PARTIAL_FLUSHES_COUNT`.
-const MAX_PARTIAL_FLUSHES_COUNT: usize = 20;
-const MAX_STATES_PER_RANDOM_LINES: usize = 100;
 const COVEXT_DRIVE_SIZE: u64 = 16777216; // 16MB
 const COVEXT_CMD: &str =
     "(mount -t debugfs none /sys/kernel/debug; /bin/gcov_gather_on_test.sh /dev/vda)";
@@ -209,7 +183,7 @@ pub struct GenericCrashImageGenerator {
     test_config: Test,
     output_dir: PathBuf,
     cov_dir: Option<PathBuf>,
-    generator_config: CrashImageGenerator,
+    generator_options: CrashImageGeneratorOptions,
     failure_point_tree: FailurePointTree,
     log: File,
     rng: fastrand::Rng,
@@ -272,7 +246,7 @@ impl GenericCrashImageGenerator {
         test_config_path: PathBuf,
         mut output_dir: PathBuf,
         cov_dir: Option<PathBuf>,
-        generator_config: CrashImageGenerator,
+        generator_options: CrashImageGeneratorOptions,
         fail_recovery_silent: bool,
         generate_stacktrace: bool,
         rerun_config: PartialRerunConfig,
@@ -308,6 +282,12 @@ impl GenericCrashImageGenerator {
             output_dir.join(concat_osstr(test_name, ".yaml")),
         )
         .context("could not copy test config file")?;
+
+        {
+            let options_file = File::create(output_dir.join("options.yaml"))?;
+            serde_yaml::to_writer(&options_file, &generator_options)
+                .context("failed writing crash_images/options.yaml")?;
+        }
 
         let img = output_dir.join("img.qcow2");
         let final_img = output_dir.join("final.img");
@@ -399,11 +379,10 @@ impl GenericCrashImageGenerator {
             }
         }
 
-        let stacktrace = if matches!(generator_config, CrashImageGenerator::FailurePointTree) {
-            true
-        } else {
-            generate_stacktrace
-        };
+        let stacktrace = matches!(
+            generator_options.algorithm,
+            CrashImageGenerator::FailurePointTree
+        ) || generate_stacktrace;
 
         Ok(GenericCrashImageGenerator {
             vm_config_path,
@@ -411,7 +390,7 @@ impl GenericCrashImageGenerator {
             test_config,
             output_dir,
             cov_dir,
-            generator_config,
+            generator_options,
             failure_point_tree: FailurePointTree::new(),
             log,
             rng: fastrand::Rng::with_seed(1633634632),
@@ -684,9 +663,9 @@ impl GenericCrashImageGenerator {
         &mut self,
         hash: &CrashImageHash,
         mem: &X86PersistentMemory,
-    ) -> Result<Vec<usize>> {
+    ) -> Result<HashSet<usize>> {
         let mut success = false;
-        let mut unpersisted_reads_lines: HashSet<usize> = HashSet::new();
+        let mut read_lines: HashSet<usize> = HashSet::new();
         let trace_path = self.trace_recovery(hash).context("recovery trace failed")?;
         let trace_file = File::open(trace_path).context("could not open recovery trace file")?;
         for entry in trace::parse_trace_file_bin(BufReader::new(trace_file)) {
@@ -700,7 +679,7 @@ impl GenericCrashImageGenerator {
                     for line_number in min_line_number..=max_line_number {
                         if let Some(line) = mem.unpersisted_content.get(&line_number) {
                             if line.overlaps_access(address, size) {
-                                unpersisted_reads_lines.insert(line_number);
+                                read_lines.insert(line_number);
                             }
                         }
                     }
@@ -719,10 +698,10 @@ impl GenericCrashImageGenerator {
         self.crash_images.get_mut(hash).unwrap().heuristic = HeuristicState::HeuristicApplied {
             heuristic_images: Vec::new(),
             modified_lines: mem.unpersisted_content.len(),
-            read_lines: unpersisted_reads_lines.len(),
+            read_lines: read_lines.len(),
         };
 
-        Ok(unpersisted_reads_lines.drain().collect())
+        Ok(read_lines)
     }
 
     fn insert_crash_image(
@@ -734,12 +713,13 @@ impl GenericCrashImageGenerator {
     ) -> Result<()> {
         use std::collections::hash_map::Entry;
         macro_rules! image_entry {
-            ($mem:expr) => {{
-                let hash = CrashImageHash::new($mem.blake3());
+            ($image:expr) => {{
+                let image = $image;
+                let hash = CrashImageHash::new(blake3::hash(image));
                 let path = self.crash_image_path(&hash);
                 match self.crash_images.entry(hash) {
                     Entry::Vacant(e) => {
-                        $mem.image.persist(&mut File::create(path)?)?;
+                        image.persist(&mut File::create(path)?)?;
                         e.insert(CrashImage::new(hash.clone()))
                     }
                     // the closure will never be called, it just makes the borrow checker happy
@@ -748,7 +728,7 @@ impl GenericCrashImageGenerator {
             }};
         }
 
-        if let CrashImageGenerator::FailurePointTree = self.generator_config {
+        if let CrashImageGenerator::FailurePointTree = self.generator_options.algorithm {
             match callstack_option {
                 Some(callstack) => {
                     // Check and bail our trace has no callstack at all
@@ -770,15 +750,17 @@ impl GenericCrashImageGenerator {
 
         // At each relevant fence, create crash images:
         // 1. with no pending writes persisted
-        image_entry!(mem).originating_crashes.push(CrashMetadata {
-            fence_id,
-            persistence_type: if no_writes {
-                CrashPersistenceType::NoWrites
-            } else {
-                CrashPersistenceType::NothingPersisted
-            },
-            checkpoint_id,
-        });
+        image_entry!(&mem.image)
+            .originating_crashes
+            .push(CrashMetadata {
+                fence_id,
+                persistence_type: if no_writes {
+                    CrashPersistenceType::NoWrites
+                } else {
+                    CrashPersistenceType::NothingPersisted
+                },
+                checkpoint_id,
+            });
 
         // At a checkpoint, we create images even if there are no pending writes.
         // Skip computing the other images and running the heuristic in this case.
@@ -789,7 +771,7 @@ impl GenericCrashImageGenerator {
         // 2. with all pending writes persisted
         let mut fully_persisted_mem = mem.try_clone()?;
         fully_persisted_mem.persist_unpersisted();
-        let fully_persisted_img = image_entry!(&fully_persisted_mem);
+        let fully_persisted_img = image_entry!(&fully_persisted_mem.image);
         fully_persisted_img.originating_crashes.push(CrashMetadata {
             fence_id,
             persistence_type: CrashPersistenceType::FullyPersisted {
@@ -799,12 +781,12 @@ impl GenericCrashImageGenerator {
         });
         let fully_persisted_img_hash = fully_persisted_img.hash;
 
-        match self.generator_config {
+        match self.generator_options.algorithm {
             CrashImageGenerator::Heuristic | CrashImageGenerator::None => {
                 // 3. with subsets chosen randomly or by heuristic
                 if let HeuristicState::NotConsidered = fully_persisted_img.heuristic {
-                    let unpersisted_reads_lines: Vec<usize> =
-                        if let CrashImageGenerator::Heuristic = self.generator_config {
+                    let include_lines: HashSet<usize> =
+                        if let CrashImageGenerator::Heuristic = self.generator_options.algorithm {
                             self.reads_heuristic(&fully_persisted_img_hash, &fully_persisted_mem)?
                         } else {
                             // Without heuristic, consider all modified lines.
@@ -814,115 +796,41 @@ impl GenericCrashImageGenerator {
                             mem.unpersisted_content.keys().copied().collect()
                         };
                     // Do we have any unpersisted reads?
-                    if !unpersisted_reads_lines.is_empty() {
+                    if !include_lines.is_empty() {
                         let mut heuristic_images = Vec::new();
-                        let random_subsets: Vec<Vec<usize>> =
-                            if unpersisted_reads_lines.len() <= MAX_UNPERSISTED_SUBSETS_LOG2 {
-                                // Skip the empty set in the powerset.
-                                unpersisted_reads_lines
-                                    .iter()
-                                    .copied()
-                                    .powerset()
-                                    .skip(1)
-                                    .collect()
-                            } else {
-                                set::random_subsets(&mut self.rng, &unpersisted_reads_lines)
-                                    .filter(|vec| !vec.is_empty())
-                                    .take(MAX_UNPERSISTED_SUBSETS)
-                                    .collect()
-                            };
-                        for random_lines in random_subsets {
-                            let partial_flushes_count = random_lines
-                                .iter()
-                                .map(|line_number| {
-                                    mem.unpersisted_content[line_number].all_writes().len()
-                                })
-                                .fold(0, |acc, x| acc * x);
-                            let line_partial_writes: Vec<Vec<usize>> = random_lines
-                                .iter()
-                                .map(|line_number| {
-                                    let writes_count =
-                                        mem.unpersisted_content[line_number].all_writes().len();
-                                    if partial_flushes_count > MAX_PARTIAL_FLUSHES_COUNT {
-                                        if writes_count <= 1 {
-                                            vec![writes_count]
-                                        } else {
-                                            vec![writes_count, self.rng.usize(1..writes_count)]
-                                        }
-                                    } else {
-                                        (1..=writes_count).collect()
-                                    }
-                                })
-                                .collect();
-                            for partial_write_indices in if !self.vm_config.vm.wine_workaround {
-                                itertools::Either::Right(
-                                    line_partial_writes.iter().multi_cartesian_product(),
-                                )
-                            } else {
-                                itertools::Either::Left(
-                                    line_partial_writes
-                                        .iter()
-                                        .multi_cartesian_product()
-                                        .take(MAX_STATES_PER_RANDOM_LINES),
-                                )
-                            } {
-                                let mut subset_persisted_mem = mem.try_clone()?;
-                                for (line_number, flush_writes_limit) in random_lines
-                                    .iter()
-                                    .copied()
-                                    .zip(partial_write_indices.iter().copied())
-                                {
-                                    subset_persisted_mem.clwb(
-                                        line_number * CACHELINE_SIZE,
-                                        Some(*flush_writes_limit),
-                                    );
-                                    subset_persisted_mem.fence_line(line_number);
-                                }
-                                let entry = image_entry!(&subset_persisted_mem);
+                        let cache_mode = self.generator_options.cache_mode;
+                        // Clone and write back rng to avoid double borrow.
+                        let mut rng = self.rng.clone();
+                        {
+                            let mut yield_image = |image: &MemoryImageMmap,
+                                                   persistence_type: CrashPersistenceType|
+                             -> Result<()> {
+                                let entry = image_entry!(image);
                                 entry.originating_crashes.push(CrashMetadata {
                                     fence_id,
-                                    persistence_type: CrashPersistenceType::StrictSubsetPersisted {
-                                        strict_subset_lines: random_lines.clone(),
-                                        partial_write_indices: partial_write_indices
-                                            .iter()
-                                            .map(|&x| *x)
-                                            .collect(),
-                                        // Dirty lines are all lines that are not (fully) persisted in this image.
-                                        // First, all lines that are not in random_lines at all.
-                                        dirty_lines: mem
-                                            .unpersisted_content
-                                            .keys()
-                                            .copied()
-                                            .collect::<HashSet<_>>()
-                                            .difference(&random_lines.iter().copied().collect())
-                                            .copied()
-                                            .collect::<HashSet<_>>()
-                                            // Then, all lines that are partially included (i.e., not with all writes).
-                                            .union(
-                                                &random_lines
-                                                    .iter()
-                                                    .zip(partial_write_indices.iter().copied())
-                                                    .filter_map(|(line, &writes_limit)| {
-                                                        if mem.unpersisted_content[line]
-                                                            .all_writes()
-                                                            .len()
-                                                            > writes_limit
-                                                        {
-                                                            Some(*line)
-                                                        } else {
-                                                            None
-                                                        }
-                                                    })
-                                                    .collect(),
-                                            )
-                                            .copied()
-                                            .collect(),
-                                    },
+                                    persistence_type,
                                     checkpoint_id,
                                 });
                                 heuristic_images.push(entry.hash);
-                            }
+                                Ok(())
+                            };
+                            mem.generate_unordered_store_crash_images(
+                                include_lines.clone(),
+                                &mut rng,
+                                &mut yield_image,
+                            )?;
+                            match cache_mode {
+                                CacheMode::Volatile => mem.generate_ordered_store_crash_images(
+                                    include_lines,
+                                    &mut rng,
+                                    yield_image,
+                                ),
+                                CacheMode::Persistent => {
+                                    mem.generate_eadr_crash_images(include_lines, yield_image)
+                                }
+                            }?;
                         }
+                        self.rng = rng;
                         if let HeuristicState::HeuristicApplied {
                             heuristic_images: imgs,
                             ..
@@ -975,7 +883,7 @@ impl GenericCrashImageGenerator {
             self.vm_config.vm.pmem_len.try_into().unwrap(),
             orig_img,
         )?;
-        let mem = X86PersistentMemory::new(image)?;
+        let mem = X86PersistentMemory::new(image, self.generator_options.clone())?;
         let mut replayer = MemoryReplayer::new(mem);
 
         // grab a reference to the memory so that we can access it while processing the trace
@@ -990,7 +898,10 @@ impl GenericCrashImageGenerator {
             let trace_entry = entry?;
             match trace_entry.clone() {
                 TraceEntry::Flush { id, metadata, .. }
-                    if matches!(self.generator_config, CrashImageGenerator::FailurePointTree) =>
+                    if matches!(
+                        self.generator_options.algorithm,
+                        CrashImageGenerator::FailurePointTree
+                    ) =>
                 {
                     if current_writes && within_checkpoint_range(last_hypercall_checkpoint) {
                         self.insert_crash_image(

@@ -1,12 +1,13 @@
 //! Utility functions for working with sets.
 
 use bitvec::vec::BitVec;
+use itertools::Itertools;
 
 /// Generate a random bitvec of the given size.
-fn random_bitvec(rng: &mut fastrand::Rng, size: usize) -> BitVec {
-    let elems = size / (usize::BITS as usize);
+pub fn random_bitvec(rng: &mut fastrand::Rng, size: usize) -> BitVec {
+    let elems = size.div_ceil(usize::BITS as usize);
     let mut v = Vec::with_capacity(elems);
-    for _ in 0..=elems {
+    for _ in 0..elems {
         v.push(rng.usize(..));
     }
     let mut v = BitVec::from_vec(v);
@@ -31,6 +32,23 @@ impl<'a, T: Copy> Iterator for RandomSubsets<'a, T> {
 /// Generate random subsets of the vector.
 pub fn random_subsets<'a, T>(rng: &'a mut fastrand::Rng, vec: &'a [T]) -> RandomSubsets<'a, T> {
     RandomSubsets { rng, vec }
+}
+
+/// Generate up to 2^limit random subsets, or the power set if it is under the limit.
+pub fn random_subsets_limit<T: Copy>(
+    rng: &mut fastrand::Rng,
+    limit: u32,
+    vec: &[T],
+) -> Vec<Vec<T>> {
+    if vec.len() <= limit as usize {
+        // Skip the empty set in the powerset.
+        vec.iter().copied().powerset().skip(1).collect()
+    } else {
+        random_subsets(rng, vec)
+            .filter(|vec| !vec.is_empty())
+            .take(2usize.pow(limit))
+            .collect()
+    }
 }
 
 #[cfg(test)]

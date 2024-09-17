@@ -74,8 +74,12 @@ pub enum CrashPersistenceType {
     FullyPersisted { dirty_lines: Vec<usize> },
     /// Image with a subset of all writes persisted.
     StrictSubsetPersisted {
-        strict_subset_lines: Vec<usize>,
-        partial_write_indices: Vec<usize>,
+        /// Which lines are persisted? None for eADR cached writes.
+        strict_subset_lines: Option<Vec<usize>>,
+        /// Up to which ordered write to these cache lines did we persist?
+        /// None for NT stores.
+        write_limit: Option<usize>,
+        /// Dirty lines are all lines that are not (fully) persisted in this image.
         dirty_lines: Vec<usize>,
     },
 }
@@ -108,7 +112,12 @@ impl Ord for SemanticStateHash {
 
 impl PartialOrd for SemanticStateHash {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.get_hash().to_hex().to_string().cmp(&other.get_hash().to_hex().to_string()))
+        Some(
+            self.get_hash()
+                .to_hex()
+                .to_string()
+                .cmp(&other.get_hash().to_hex().to_string()),
+        )
     }
 }
 
@@ -132,7 +141,12 @@ impl Ord for CrashImageHash {
 
 impl PartialOrd for CrashImageHash {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.get_hash().to_hex().to_string().cmp(&other.get_hash().to_hex().to_string()))
+        Some(
+            self.get_hash()
+                .to_hex()
+                .to_string()
+                .cmp(&other.get_hash().to_hex().to_string()),
+        )
     }
 }
 
@@ -209,5 +223,5 @@ pub struct Test {
     pub trace_cmd_suffix: String,
     pub checkpoint_range: Option<(isize, isize)>,
     pub dump_cmd_suffix: String,
-    pub load_pmem : Option<String>,
+    pub load_pmem: Option<String>,
 }

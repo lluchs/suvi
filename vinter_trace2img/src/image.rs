@@ -42,7 +42,7 @@ pub struct MemoryImageMmap {
 impl MemoryImageMmap {
     /// Create a new image in the given directory. The directory should be in a file system that
     /// supports reflinks. Later calls to `persist()` should be in the same file system.
-    pub fn new_from_orig<P: AsRef<Path>>(dir: P, len: usize, orig : Option<File>) -> Result<Self> {
+    pub fn new_from_orig<P: AsRef<Path>>(dir: P, len: usize, orig: Option<File>) -> Result<Self> {
         let mut tmpfile =
             NamedTempFile::new_in(dir).context("creating temporary file for PMEM image failed")?;
         if orig.is_some() {
