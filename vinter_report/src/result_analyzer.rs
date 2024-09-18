@@ -1,0 +1,341 @@
+use anyhow::{bail, Result};
+
+use colored::Colorize;
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs::File;
+use std::path::PathBuf;
+use std::process::Command;
+
+use vinter_common::{
+    CrashImage, CrashImageHash, CrashPersistenceType, HeuristicState, SemanticState,
+    SemanticStateHash, Test,
+};
+
+fn diff(file1: &PathBuf, file2: &PathBuf) {
+    let diff = Command::new("git")
+        .arg("--no-pager")
+        .arg("diff")
+        .arg("-ui")
+        .arg("--color")
+        .arg("--no-index")
+        .arg("--")
+        .arg(file1.to_str().unwrap())
+        .arg(file2.to_str().unwrap())
+        .output()
+        .expect("Failed to diff files");
+
+    println!("{}", String::from_utf8(diff.stdout).unwrap());
+}
+
+fn print_diffs_first(files: Vec<PathBuf>) {
+    let mut iter = files.iter();
+    let first = iter.next().unwrap();
+
+    iter.for_each(|file| {
+        if file != first {
+            diff(first, file);
+        }
+    })
+}
+
+fn print_diffs_consecutive(files: Vec<PathBuf>) {
+    let mut iter = files.iter();
+    let mut prev = iter.next().unwrap();
+
+    iter.for_each(|file| {
+        diff(prev, file);
+        prev = file;
+    })
+}
+
+#[derive(Clone)]
+struct CheckpointFence {
+    fence_id: usize,
+    states: BTreeSet<SemanticStateHash>,
+    originating_images: BTreeSet<CrashImageHash>,
+    dirty_lines: BTreeSet<usize>,
+}
+
+pub struct ResultAnalyzer {}
+
+impl ResultAnalyzer {
+    pub fn new() -> ResultAnalyzer {
+        ResultAnalyzer {}
+    }
+    pub fn analyze(&self, results: PathBuf, diff: bool, verbose: bool) -> Result<()> {
+        let test_name = results.file_name().unwrap().to_str().unwrap();
+        println!("{} {}", "Test:".bold(), test_name.bold());
+        println!("");
+
+        let test_file_path = results.join(format!("{}.yaml", test_name));
+        if !test_file_path.exists() {
+            bail!("No test file found. Aborting!");
+        }
+
+        let test_file = File::open(test_file_path).expect("Unable to read test file");
+        // read the whole file
+        let test: Test = serde_yaml::from_reader(&test_file).expect("Unable to parse test_file");
+
+        let crash_images_path = results.join("crash_images/index.yaml");
+        if !crash_images_path.exists() {
+            bail!("No crash_images index file found. Aborting!");
+        }
+
+        let crash_images_file =
+            File::open(crash_images_path).expect("Unable to read crash_images index file");
+        let images: HashMap<CrashImageHash, CrashImage> =
+            serde_yaml::from_reader(&crash_images_file).expect("Unable to parse crash_images_file");
+
+        let semantic_states_path = results.join("semantic_states/index.yaml");
+        if !semantic_states_path.exists() {
+            bail!("No semantic_states index file found. Aborting!");
+        }
+
+        let semantic_states_file =
+            File::open(semantic_states_path).expect("Unable to read semantic_states index file");
+        let states: HashMap<SemanticStateHash, SemanticState> =
+            serde_yaml::from_reader(&semantic_states_file)
+                .expect("Unable to parse semantic_states_file");
+
+        println!("Command: {}", test.trace_cmd_suffix);
+        println!("");
+        let (checkpoint_start, checkpoint_end) = test.checkpoint_range.unwrap();
+
+        let mut checkpoint_states: HashMap<isize, BTreeSet<SemanticStateHash>> = HashMap::new();
+        let mut checkpoint_first_fence: HashMap<isize, CheckpointFence> = HashMap::new();
+        let mut state_has_fully_persisted: Vec<SemanticStateHash> = Vec::new();
+
+        for (name, state) in states.clone() {
+            if !state.successful {
+                println!(
+                    "{} {}",
+                    name.get_hash().to_string().red(),
+                    ": state extraction not successful".red()
+                );
+            }
+
+            for image_name in state.originating_images {
+                for crash in &images.get(&image_name).unwrap().originating_crashes {
+                    if let CrashPersistenceType::FullyPersisted { .. } = crash.persistence_type {
+                        state_has_fully_persisted.push(name);
+                    }
+                    let checkpoint_id = crash.checkpoint_id;
+                    let mut statevec = if checkpoint_states.contains_key(&checkpoint_id) {
+                        checkpoint_states.get(&checkpoint_id).unwrap().clone()
+                    } else {
+                        BTreeSet::new()
+                    };
+                    statevec.insert(name);
+                    checkpoint_states.insert(checkpoint_id, statevec);
+
+                    if !checkpoint_first_fence.contains_key(&checkpoint_id)
+                        || checkpoint_first_fence.get(&checkpoint_id).unwrap().fence_id
+                            > crash.fence_id
+                    {
+                        checkpoint_first_fence.insert(
+                            checkpoint_id,
+                            CheckpointFence {
+                                fence_id: crash.fence_id,
+                                states: BTreeSet::new(),
+                                originating_images: BTreeSet::new(),
+                                dirty_lines: BTreeSet::new(),
+                            },
+                        );
+                    }
+                    if checkpoint_first_fence.get(&checkpoint_id).unwrap().fence_id
+                        == crash.fence_id
+                    {
+                        let mut cp_fence =
+                            checkpoint_first_fence.get(&checkpoint_id).unwrap().clone();
+                        cp_fence.states.insert(name);
+
+                        if let CrashPersistenceType::FullyPersisted { .. } = crash.persistence_type
+                        {
+                            cp_fence.originating_images.insert(image_name);
+                        }
+
+                        checkpoint_first_fence.insert(checkpoint_id, cp_fence);
+                    }
+                }
+            }
+        }
+
+        for (checkpoint_id, item) in checkpoint_first_fence.clone() {
+            let mut additional_images: Vec<CrashImageHash> = Vec::new();
+            let mut new_item = item.clone();
+            let mut new_dirty_lines: Vec<usize> = Vec::new();
+
+            for image_name in item.originating_images {
+                let mut heuristic_fences: Vec<usize> = Vec::new();
+
+                for crash in images.get(&image_name).unwrap().originating_crashes.clone() {
+                    if let CrashPersistenceType::FullyPersisted { dirty_lines } =
+                        crash.persistence_type
+                    {
+                        if crash.fence_id == item.fence_id {
+                            new_dirty_lines = dirty_lines.clone();
+                            for line in dirty_lines {
+                                new_item.dirty_lines.insert(line);
+                            }
+                        }
+                        heuristic_fences.push(crash.fence_id);
+                    }
+                }
+                if let HeuristicState::HeuristicApplied {
+                    heuristic_images, ..
+                } = &images.get(&image_name).unwrap().heuristic
+                {
+                    for heuristic_image_name in heuristic_images {
+                        for crash in images
+                            .get(heuristic_image_name)
+                            .unwrap()
+                            .originating_crashes
+                            .clone()
+                        {
+                            if heuristic_fences.contains(&crash.fence_id) {
+                                if let CrashPersistenceType::StrictSubsetPersisted {
+                                    dirty_lines,
+                                    ..
+                                } = crash.persistence_type
+                                {
+                                    let new_dirty_line_set: HashSet<_> =
+                                        new_dirty_lines.iter().copied().collect();
+                                    if dirty_lines
+                                        .iter()
+                                        .all(|item| new_dirty_line_set.contains(item))
+                                    {
+                                        additional_images.push(*heuristic_image_name);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (name, state) in states.clone() {
+                if new_item.states.clone().contains(&name) {
+                    continue;
+                }
+
+                for image_name in state.originating_images {
+                    if additional_images.contains(&image_name) {
+                        new_item.states.insert(name);
+                        break;
+                    }
+                }
+            }
+            checkpoint_first_fence.insert(checkpoint_id, new_item);
+        }
+
+        macro_rules! format_state {
+            ($state_name:expr) => {
+                if state_has_fully_persisted.contains($state_name) {
+                    print!("{}", $state_name.get_hash().to_string().green());
+                } else {
+                    print!("{}", $state_name.get_hash().to_string().magenta());
+                }
+            };
+        }
+
+        for (checkpoint, states) in checkpoint_states {
+            if checkpoint < checkpoint_start || checkpoint >= checkpoint_end {
+                continue;
+            }
+
+            let cp = if let Some(cp) = checkpoint_first_fence.get(&(checkpoint + 1)) {
+                cp.clone()
+            } else {
+                println!(
+                    "{}",
+                    format!("no first fence for checkpoint {}", checkpoint + 1).red()
+                );
+                continue;
+            };
+
+            let mut modded_states = states.clone();
+
+            // Add final states to the state list if not existent.
+            // The Heuristic usually takes care of that indirectly
+            // but this is not the case when using the FPT
+            for final_state in cp.states.clone() {
+                modded_states.insert(final_state);
+            }
+
+            println!("Checkpoint {} -> {}:", checkpoint, checkpoint + 1);
+            if verbose {
+                println!(
+                    "trace line {} -> {}",
+                    checkpoint_first_fence.get(&checkpoint).unwrap().fence_id,
+                    checkpoint_first_fence
+                        .get(&(checkpoint + 1))
+                        .unwrap()
+                        .fence_id
+                );
+            }
+            // TODO: Also add heuristic-based initial states here
+            print!("{} states: ", modded_states.len());
+            for state in modded_states.clone() {
+                format_state!(&state);
+                print!(", ");
+            }
+            println!("");
+
+            let final_state_count = cp.states.len();
+
+            if final_state_count > 1 {
+                print!(
+                    "{} {}",
+                    final_state_count.to_string().red(),
+                    "final states: ".red()
+                );
+                for state in cp.states {
+                    print!("{}", state.get_hash().to_string());
+                    print!(", ");
+                }
+                println!("");
+                if verbose {
+                    print!("Dirty lines at checkpoint: ");
+                    for dirty_line in cp.dirty_lines {
+                        print!("{}, ", dirty_line);
+                    }
+                    println!("");
+                }
+                if diff {
+                    // TODO
+                    // print_diffs_first([dir / f'semantic_states/{name}.txt' for name in sorted(final_states)])
+                    // print_diffs_first(files);
+                }
+            } else {
+                println!(
+                    "{} {}",
+                    "Single final state: ".green(),
+                    cp.states
+                        .iter()
+                        .next()
+                        .unwrap()
+                        .get_hash()
+                        .to_string()
+                        .green()
+                );
+            }
+            // TODO: Does this match our definition of atomic?
+            if modded_states.len() <= 2 {
+                if final_state_count > 1 {
+                    println!("{}", "(atomic)".yellow());
+                } else {
+                    println!("{}", "automic".green());
+                }
+            } else {
+                println!("{}", "not atomic".red());
+                if diff {
+                    // TODO
+                    // print_diffs_consecutive([dir / f'semantic_states/{name}.txt' for name in sorted(states)])
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
