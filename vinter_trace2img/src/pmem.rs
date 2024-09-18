@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use anyhow::Result;
+use serde::Serialize;
 use vinter_common::CrashPersistenceType;
 
 use crate::config::{CacheMode, CrashImageGeneratorOptions};
@@ -83,6 +84,29 @@ impl DirtyCacheLine {
     }
 }
 
+#[derive(PartialEq, Eq, Hash, Clone, Copy, Debug, Serialize)]
+pub enum WarningType {
+    /// A non-temporal store to a dirty cache line.
+    NTStoreAfterCachedStore,
+    /// A cached store to a line with pending NT stores.
+    CachedStoreAfterNTStore,
+    /// There were too many dirty cache lines to generate all combinations.
+    LineCombinationCutoffReached,
+    /// There were too many NT stores to generate all combinations.
+    NTLineCombinationCutoffReached,
+    /// There were too many ordered stores to the selected cache lines to generate all combinations.
+    PartialOrderedWriteCutoffReached,
+    /// There were both NT stores and cached stores to different cache lines.
+    MixedStores,
+}
+
+/// A warning is an inaccuracy in the model that might lead to missed bugs.
+#[derive(PartialEq, Eq, Clone, Debug)]
+pub struct Warning {
+    pub trace_id: usize,
+    pub what: WarningType,
+}
+
 /// Size of a x86 cache line.
 pub const CACHELINE_SIZE: usize = 64;
 /// Size of chunks evicted from WC buffers. See Intel manual Vol. 3A, §12.3.1
@@ -98,6 +122,7 @@ pub struct X86PersistentMemory {
     pub unpersisted_content: HashMap<usize, DirtyCacheLine>,
     /// eADR simulation: strongly ordered cached writes
     pub global_ordered_writes: Vec<MemoryWrite>,
+    pub warnings: Vec<Warning>,
 }
 
 impl X86PersistentMemory {
@@ -109,6 +134,7 @@ impl X86PersistentMemory {
             write_counter: 0,
             unpersisted_content: HashMap::new(),
             global_ordered_writes: Vec::new(),
+            warnings: Vec::new(),
         })
     }
 
@@ -121,6 +147,7 @@ impl X86PersistentMemory {
             write_counter: self.write_counter,
             unpersisted_content: self.unpersisted_content.clone(),
             global_ordered_writes: self.global_ordered_writes.clone(),
+            warnings: self.warnings.clone(),
         })
     }
 
@@ -132,7 +159,14 @@ impl X86PersistentMemory {
         self.image.len()
     }
 
-    pub fn write(&mut self, address: usize, value: &[u8], non_temporal: bool, metadata: &Metadata) {
+    pub fn write(
+        &mut self,
+        trace_id: usize,
+        address: usize,
+        value: &[u8],
+        non_temporal: bool,
+        metadata: &Metadata,
+    ) {
         let address_stop = address + value.len();
         let split_address_ranges = {
             let start = address - address % 8;
@@ -169,6 +203,10 @@ impl X86PersistentMemory {
                 // NT-stores to a line present in the caches will cause an eviction.
                 // Convert previous cached writes to a fake NT store so that NT crash images have the correct contents.
                 if !get_line!().ordered_writes.is_empty() {
+                    self.warnings.push(Warning {
+                        trace_id,
+                        what: WarningType::NTStoreAfterCachedStore,
+                    });
                     let fake_write = MemoryWrite {
                         address_start: line_address,
                         value: self.read(line_address, CACHELINE_SIZE),
@@ -186,9 +224,13 @@ impl X86PersistentMemory {
                 // Cached writes after NT stores force an ordering of the NT stores as well.
                 // Clear NT stores and insert them as flushed 8 byte ordered stores.
                 if !get_line!().unordered_writes.is_empty() {
+                    self.warnings.push(Warning {
+                        trace_id,
+                        what: WarningType::CachedStoreAfterNTStore,
+                    });
                     let data = self.read(line_address, CACHELINE_SIZE);
                     get_line!().unordered_writes.clear();
-                    self.write(line_address, &data, false, &Metadata::default());
+                    self.write(trace_id, line_address, &data, false, &Metadata::default());
                     get_line!().flush_all();
                 }
                 let line = get_line!();
@@ -325,13 +367,14 @@ impl X86PersistentMemory {
 
     /// Generate crash images for weakly-ordered NT stores.
     pub fn generate_unordered_store_crash_images(
-        &self,
+        &mut self,
+        trace_id: usize,
         include_lines: HashSet<usize>,
         rng: &mut fastrand::Rng,
         mut yield_image: impl FnMut(&MemoryImageMmap, CrashPersistenceType) -> Result<()>,
     ) -> Result<()> {
         // Filter out lines that do not contain unordered stores.
-        let include_lines: Vec<usize> = include_lines
+        let unordered_lines: Vec<usize> = include_lines
             .iter()
             .copied()
             .filter(|line| {
@@ -343,9 +386,21 @@ impl X86PersistentMemory {
                     .is_empty()
             })
             .collect();
+        if include_lines.len() != unordered_lines.len() {
+            self.warnings.push(Warning {
+                trace_id,
+                what: WarningType::MixedStores,
+            });
+        }
+        if unordered_lines.len() > self.options.max_subsets_log2 as usize {
+            self.warnings.push(Warning {
+                trace_id,
+                what: WarningType::NTLineCombinationCutoffReached,
+            });
+        }
         // Select random subsets of lines with NT stores.
         let random_subsets =
-            random_subsets_limit(rng, self.options.max_subsets_log2, &include_lines);
+            random_subsets_limit(rng, self.options.max_subsets_log2, &unordered_lines);
         for lines in random_subsets {
             let mut image = self.image.try_clone()?;
             // Assume that there are no overlapping stores (performance!) and apply all writes to that line.
@@ -392,7 +447,8 @@ impl X86PersistentMemory {
 
     /// Generate crash images for strongly-ordered cached stores without eADR.
     pub fn generate_ordered_store_crash_images(
-        &self,
+        &mut self,
+        trace_id: usize,
         include_lines: HashSet<usize>,
         rng: &mut fastrand::Rng,
         mut yield_image: impl FnMut(&MemoryImageMmap, CrashPersistenceType) -> Result<()>,
@@ -403,6 +459,12 @@ impl X86PersistentMemory {
             .copied()
             .filter(|line| !self.unpersisted_content[line].ordered_writes.is_empty())
             .collect();
+        if include_lines.len() > self.options.max_subsets_log2 as usize {
+            self.warnings.push(Warning {
+                trace_id,
+                what: WarningType::LineCombinationCutoffReached,
+            });
+        }
         // Select random subsets of lines with ordered stores.
         let random_subsets =
             random_subsets_limit(rng, self.options.max_subsets_log2, &include_lines);
@@ -414,15 +476,25 @@ impl X86PersistentMemory {
                 .collect();
             all_writes.sort_by_key(|w| w.counter);
 
+            if all_writes.len().saturating_sub(1) > self.options.max_partial_write_count as usize {
+                let warning = Warning {
+                    trace_id,
+                    what: WarningType::PartialOrderedWriteCutoffReached,
+                };
+                if self.warnings.last() != Some(&warning) {
+                    self.warnings.push(warning);
+                }
+            }
+
             // For this sequence of writes to the selected lines, select N cutoffs and yield images with these writes.
             for write_limit in rng
                 .choose_multiple(
-                    1..(all_writes.len() - 1),
+                    1..(all_writes.len()),
                     self.options.max_partial_write_count as usize,
                 )
                 .iter()
                 .copied()
-                .chain(std::iter::once(all_writes.len() - 1))
+                .chain(std::iter::once(all_writes.len()))
             {
                 let mut image = self.image.try_clone()?;
                 for write in &all_writes[0..write_limit] {

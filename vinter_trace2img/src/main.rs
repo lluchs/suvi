@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Write};
 use std::path::PathBuf;
@@ -7,7 +8,7 @@ use futures_executor::{ThreadPool, ThreadPoolBuilder};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 extern crate alloc;
 use alloc::sync::Arc;
-use vinter_trace2img::config::{CrashImageGenerator, CrashImageGeneratorOptions};
+use vinter_trace2img::config::{CacheMode, CrashImageGenerator, CrashImageGeneratorOptions};
 
 use std::sync::mpsc::channel;
 
@@ -19,7 +20,7 @@ use vinter_common::Mmss;
 
 use vinter_trace2img::{
     GenericCrashImageGenerator, MemoryImage, MemoryImageMmap, MemoryReplayer, PartialRerunConfig,
-    X86PersistentMemory,
+    WarningType, X86PersistentMemory,
 };
 
 #[derive(Parser)]
@@ -58,6 +59,7 @@ enum Commands {
         /// Path to output directory. Default "."
         #[clap(long, value_parser)]
         output_dir: Option<PathBuf>,
+        /// Number of threads for analyzing multiple tests in parallel.
         #[clap(short, long)]
         threads: Option<usize>,
         #[clap(short, long)]
@@ -65,6 +67,9 @@ enum Commands {
         #[clap(short, long)]
         /// Generator heuristic used to generate crash images. Options: (n)one, (d)efault, (f)pt.
         generator: Option<String>,
+        /// Simulate volatile or persistent (eADR) caches?
+        #[clap(long, default_value_t = CacheMode::Volatile)]
+        cache_mode: CacheMode,
         #[clap(short, long)]
         /// Create a JSON output instead of the default, human readable text
         json: bool,
@@ -94,6 +99,7 @@ struct JSONData {
     fences: usize,
     crash_images: usize,
     semantic_states: usize,
+    warnings: HashMap<WarningType, Vec<usize>>,
     failed_recoveries: usize,
     trace_ms: u128,
     crash_image_ms: u128,
@@ -137,6 +143,7 @@ async fn main() -> Result<()> {
             threads,
             cov_dir,
             generator,
+            cache_mode,
             json,
             verbose,
             kernel_stacktrace,
@@ -184,6 +191,7 @@ async fn main() -> Result<()> {
             }
             let generator_options = CrashImageGeneratorOptions {
                 algorithm: gen_config,
+                cache_mode,
                 ..CrashImageGeneratorOptions::default()
             };
 
@@ -343,11 +351,15 @@ fn run_test1(
 
         if !json {
             println!(
-                "Replay finished. {} {} with writes, {} crash images",
+                "Replay finished. {} {} with writes, {} crash images, {} warnings",
                 fences_with_writes,
                 fences_log_text,
-                gen.crash_images.len()
+                gen.crash_images.len(),
+                gen.warnings.len()
             );
+            for (what, fences) in &gen.warnings {
+                println!("  {:?} x {}", what, fences.len());
+            }
         }
     }
 
@@ -384,6 +396,7 @@ async fn run_test2(
         fences: fences_with_writes,
         crash_images: gen.crash_images.len(),
         semantic_states: gen.semantic_states.len(),
+        warnings: gen.warnings.clone(),
         failed_recoveries: gen.get_failed_recovery_count(),
         trace_ms: if rerun_config.trace {
             if !rerun_config.crash_image {

@@ -1,5 +1,6 @@
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::{collections::HashMap, fmt::Display};
 
 /// Format of the VM definition.
 #[derive(Debug, PartialEq, Deserialize)]
@@ -28,14 +29,14 @@ pub struct Config {
     pub vm: VM,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize, ValueEnum)]
 pub enum CrashImageGenerator {
     None,
     Heuristic,
     FailurePointTree,
 }
 
-impl std::fmt::Display for CrashImageGenerator {
+impl Display for CrashImageGenerator {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             CrashImageGenerator::None => write!(f, "None"),
@@ -45,10 +46,19 @@ impl std::fmt::Display for CrashImageGenerator {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize, ValueEnum)]
 pub enum CacheMode {
     Volatile,
     Persistent,
+}
+
+impl Display for CacheMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CacheMode::Volatile => write!(f, "volatile"),
+            CacheMode::Persistent => write!(f, "persistent"),
+        }
+    }
 }
 
 /// Crash image generator options.

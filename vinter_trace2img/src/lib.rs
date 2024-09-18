@@ -32,7 +32,7 @@ mod set;
 pub use image::{MemoryImage, MemoryImageMmap, MemoryImageVec};
 
 mod pmem;
-pub use pmem::{X86PersistentMemory, CACHELINE_SIZE};
+pub use pmem::{WarningType, X86PersistentMemory, CACHELINE_SIZE};
 
 pub mod config;
 
@@ -59,7 +59,7 @@ impl MemoryReplayer {
             }
             match &entry {
                 Ok(TraceEntry::Write {
-                    id: _,
+                    id,
                     address,
                     size: _,
                     content,
@@ -68,7 +68,7 @@ impl MemoryReplayer {
                 }) => {
                     self.mem
                         .borrow_mut()
-                        .write(*address, content, *non_temporal, metadata);
+                        .write(*id, *address, content, *non_temporal, metadata);
                 }
                 Ok(TraceEntry::Fence { .. }) => {
                     // A fence persists all flushed cachelines. For crash image
@@ -191,6 +191,8 @@ pub struct GenericCrashImageGenerator {
     pub crash_images: HashMap<CrashImageHash, CrashImage>,
     /// Semantic states extracted the crash images, indexed by their hash.
     pub semantic_states: HashMap<SemanticStateHash, SemanticState>,
+    /// Warnings happening during crash image generation, with their trace location.
+    pub warnings: HashMap<WarningType, Vec<usize>>,
     fail_recovery_silent: bool,
     failed_recovery_count: usize,
     stacktrace: bool,
@@ -396,6 +398,7 @@ impl GenericCrashImageGenerator {
             rng: fastrand::Rng::with_seed(1633634632),
             crash_images,
             semantic_states: HashMap::new(),
+            warnings: HashMap::new(),
             fail_recovery_silent,
             failed_recovery_count: 0,
             stacktrace,
@@ -707,7 +710,7 @@ impl GenericCrashImageGenerator {
     fn insert_crash_image(
         &mut self,
         fence_id: usize,
-        mem: &X86PersistentMemory,
+        mem: &mut X86PersistentMemory,
         checkpoint_id: isize,
         callstack_option: Option<Vec<u64>>,
     ) -> Result<()> {
@@ -815,12 +818,14 @@ impl GenericCrashImageGenerator {
                                 Ok(())
                             };
                             mem.generate_unordered_store_crash_images(
+                                fence_id,
                                 include_lines.clone(),
                                 &mut rng,
                                 &mut yield_image,
                             )?;
                             match cache_mode {
                                 CacheMode::Volatile => mem.generate_ordered_store_crash_images(
+                                    fence_id,
                                     include_lines,
                                     &mut rng,
                                     yield_image,
@@ -906,7 +911,7 @@ impl GenericCrashImageGenerator {
                     if current_writes && within_checkpoint_range(last_hypercall_checkpoint) {
                         self.insert_crash_image(
                             id,
-                            &replayer_mem.borrow(),
+                            &mut replayer_mem.borrow_mut(),
                             last_hypercall_checkpoint,
                             Some(metadata.kernel_stacktrace),
                         )?;
@@ -918,7 +923,7 @@ impl GenericCrashImageGenerator {
                     if current_writes && within_checkpoint_range(last_hypercall_checkpoint) {
                         self.insert_crash_image(
                             id,
-                            &replayer_mem.borrow(),
+                            &mut replayer_mem.borrow_mut(),
                             last_hypercall_checkpoint,
                             Some(metadata.kernel_stacktrace),
                         )?;
@@ -950,7 +955,7 @@ impl GenericCrashImageGenerator {
                         {
                             self.insert_crash_image(
                                 id,
-                                &replayer_mem.borrow(),
+                                &mut replayer_mem.borrow_mut(),
                                 last_hypercall_checkpoint,
                                 None,
                             )?;
@@ -971,6 +976,15 @@ impl GenericCrashImageGenerator {
         let index_file = File::create(self.output_dir.join("crash_images").join("index.yaml"))?;
         serde_yaml::to_writer(&index_file, &self.crash_images)
             .context("failed writing crash_images/index.yaml")?;
+
+        let mut warnings: HashMap<WarningType, Vec<usize>> = HashMap::new();
+        for warning in &replayer_mem.borrow().warnings {
+            warnings
+                .entry(warning.what)
+                .or_insert_with(|| Vec::new())
+                .push(warning.trace_id);
+        }
+        self.warnings = warnings;
 
         Ok(fences_or_flushes_with_writes)
     }
