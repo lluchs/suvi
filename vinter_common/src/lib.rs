@@ -92,69 +92,51 @@ pub struct CrashMetadata {
     pub persistence_type: CrashPersistenceType,
 }
 
+macro_rules! hash_impls {
+    ($t:ty) => {
+        impl $t {
+            pub fn new(hash: blake3::Hash) -> Self {
+                Self(hash)
+            }
+            pub fn get_hash(&self) -> blake3::Hash {
+                self.0
+            }
+        }
+
+        impl Ord for $t {
+            fn cmp(&self, other: &Self) -> Ordering {
+                (self.get_hash().to_hex().to_string()).cmp(&other.get_hash().to_hex().to_string())
+            }
+        }
+
+        impl PartialOrd for $t {
+            fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+                Some(
+                    self.get_hash()
+                        .to_hex()
+                        .to_string()
+                        .cmp(&other.get_hash().to_hex().to_string()),
+                )
+            }
+        }
+
+        impl std::fmt::Display for $t {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> Result<(), std::fmt::Error> {
+                write!(f, "{}", self.0.to_hex())
+            }
+        }
+    };
+}
+
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy, Serialize, Deserialize)]
 pub struct SemanticStateHash(#[serde(with = "hash_format")] blake3::Hash);
 
-impl SemanticStateHash {
-    pub fn new(hash: blake3::Hash) -> SemanticStateHash {
-        SemanticStateHash(hash)
-    }
-    pub fn get_hash(&self) -> blake3::Hash {
-        self.0
-    }
-}
-
-impl Ord for SemanticStateHash {
-    fn cmp(&self, other: &Self) -> Ordering {
-        (self.get_hash().to_hex().to_string()).cmp(&other.get_hash().to_hex().to_string())
-    }
-}
-
-impl PartialOrd for SemanticStateHash {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(
-            self.get_hash()
-                .to_hex()
-                .to_string()
-                .cmp(&other.get_hash().to_hex().to_string()),
-        )
-    }
-}
+hash_impls!(SemanticStateHash);
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy, Serialize, Deserialize)]
 pub struct CrashImageHash(#[serde(with = "hash_format")] blake3::Hash);
 
-impl CrashImageHash {
-    pub fn new(hash: blake3::Hash) -> CrashImageHash {
-        CrashImageHash(hash)
-    }
-    pub fn get_hash(&self) -> blake3::Hash {
-        self.0
-    }
-}
-
-impl Ord for CrashImageHash {
-    fn cmp(&self, other: &Self) -> Ordering {
-        (self.get_hash().to_hex().to_string()).cmp(&other.get_hash().to_hex().to_string())
-    }
-}
-
-impl PartialOrd for CrashImageHash {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(
-            self.get_hash()
-                .to_hex()
-                .to_string()
-                .cmp(&other.get_hash().to_hex().to_string()),
-        )
-    }
-}
-
-impl std::fmt::Display for CrashImageHash {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> Result<(), std::fmt::Error> {
-        write!(f, "{}", self.0.to_hex())
-    }
-}
+hash_impls!(CrashImageHash);
 
 mod hash_format {
     use anyhow::Context;

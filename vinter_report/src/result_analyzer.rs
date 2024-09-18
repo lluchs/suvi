@@ -4,7 +4,7 @@ use colored::Colorize;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use vinter_common::{
@@ -12,39 +12,38 @@ use vinter_common::{
     SemanticStateHash, Test,
 };
 
-fn diff(file1: &PathBuf, file2: &PathBuf) {
-    let diff = Command::new("git")
+fn diff(file1: &Path, file2: &Path) {
+    let status = Command::new("git")
         .arg("--no-pager")
         .arg("diff")
-        .arg("-ui")
+        .arg("-U1")
         .arg("--color")
         .arg("--no-index")
         .arg("--")
         .arg(file1.to_str().unwrap())
         .arg(file2.to_str().unwrap())
-        .output()
-        .expect("Failed to diff files");
-
-    println!("{}", String::from_utf8(diff.stdout).unwrap());
+        .status()
+        .expect("Failed to run git diff");
+    if status.code().map(|c| c > 1).unwrap_or(true) {
+        println!("{}: git diff {:?} {:?}", status, file1, file2);
+    }
 }
 
-fn print_diffs_first(files: Vec<PathBuf>) {
-    let mut iter = files.iter();
-    let first = iter.next().unwrap();
+fn print_diffs_first(mut files: impl Iterator<Item = PathBuf>) {
+    let first = files.next().unwrap();
 
-    iter.for_each(|file| {
+    files.for_each(|file| {
         if file != first {
-            diff(first, file);
+            diff(&first, &file);
         }
     })
 }
 
-fn print_diffs_consecutive(files: Vec<PathBuf>) {
-    let mut iter = files.iter();
-    let mut prev = iter.next().unwrap();
+fn print_diffs_consecutive(mut files: impl Iterator<Item = PathBuf>) {
+    let mut prev = files.next().unwrap();
 
-    iter.for_each(|file| {
-        diff(prev, file);
+    files.for_each(|file| {
+        diff(&prev, &file);
         prev = file;
     })
 }
@@ -290,7 +289,7 @@ impl ResultAnalyzer {
                     final_state_count.to_string().red(),
                     "final states: ".red()
                 );
-                for state in cp.states {
+                for state in &cp.states {
                     print!("{}", state.get_hash().to_string());
                     print!(", ");
                 }
@@ -303,9 +302,11 @@ impl ResultAnalyzer {
                     println!("");
                 }
                 if diff {
-                    // TODO
-                    // print_diffs_first([dir / f'semantic_states/{name}.txt' for name in sorted(final_states)])
-                    // print_diffs_first(files);
+                    print_diffs_first(
+                        cp.states
+                            .iter()
+                            .map(|s| results.join("semantic_states").join(format!("{}.txt", s))),
+                    );
                 }
             } else {
                 println!(
@@ -325,13 +326,16 @@ impl ResultAnalyzer {
                 if final_state_count > 1 {
                     println!("{}", "(atomic)".yellow());
                 } else {
-                    println!("{}", "automic".green());
+                    println!("{}", "atomic".green());
                 }
             } else {
                 println!("{}", "not atomic".red());
                 if diff {
-                    // TODO
-                    // print_diffs_consecutive([dir / f'semantic_states/{name}.txt' for name in sorted(states)])
+                    print_diffs_consecutive(
+                        modded_states
+                            .iter()
+                            .map(|s| results.join("semantic_states").join(format!("{}.txt", s))),
+                    );
                 }
             }
         }
