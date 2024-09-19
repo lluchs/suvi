@@ -64,8 +64,8 @@ enum Commands {
         verbose: bool,
     },
     // Analyze a given Test result
-    Analyze {
-        /// Path to the test results (from vinter_trace)
+    AnalyzeResult {
+        /// Path to the test results (from vinter_trace2img)
         #[clap(value_parser)]
         results: PathBuf,
         #[clap(long)]
@@ -140,13 +140,13 @@ fn main() -> Result<()> {
             }
         }
 
-        Commands::Analyze {
+        Commands::AnalyzeResult {
             results,
             diff,
             verbose,
         } => {
-            let ra = ResultAnalyzer::new();
-            ra.analyze(results, diff, verbose)?;
+            let ra = ResultAnalyzer::new(results)?;
+            ra.analyze(diff, verbose)?;
         }
     }
     Ok(())

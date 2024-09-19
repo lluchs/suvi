@@ -99,34 +99,24 @@ fn order_semantic_states<'a>(
     }
 }
 
-fn sorted_semantic_state_paths<'a>(
-    semantic_states: &'a HashMap<SemanticStateHash, SemanticState>,
-    crash_images: &'a HashMap<CrashImageHash, CrashImage>,
-    results: &'a Path,
-    hashes: impl Iterator<Item = SemanticStateHash>,
-) -> impl Iterator<Item = PathBuf> + 'a {
-    let cmp = order_semantic_states(crash_images);
-    let mut states: Vec<&SemanticState> = hashes.map(|h| &semantic_states[&h]).collect();
-    states.sort_by(|a, b| cmp(a, b));
-    states.into_iter().map(|s| {
-        results
-            .join("semantic_states")
-            .join(format!("{}.txt", s.hash))
-    })
+pub struct ResultAnalyzer {
+    results_path: PathBuf,
+    test_name: String,
+    test: Test,
+    crash_images: HashMap<CrashImageHash, CrashImage>,
+    semantic_states: HashMap<SemanticStateHash, SemanticState>,
+    sorted_states: Vec<SemanticState>,
 }
 
-pub struct ResultAnalyzer {}
-
 impl ResultAnalyzer {
-    pub fn new() -> ResultAnalyzer {
-        ResultAnalyzer {}
-    }
-    pub fn analyze(&self, results: PathBuf, diff: bool, verbose: bool) -> Result<()> {
-        let test_name = results.file_name().unwrap().to_str().unwrap();
-        println!("{} {}", "Test:".bold(), test_name.bold());
-        println!("");
-
-        let test_file_path = results.join(format!("{}.yaml", test_name));
+    pub fn new(results_path: PathBuf) -> Result<ResultAnalyzer> {
+        let test_name = results_path
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let test_file_path = results_path.join(format!("{}.yaml", test_name));
         if !test_file_path.exists() {
             bail!("No test file found. Aborting!");
         }
@@ -135,7 +125,7 @@ impl ResultAnalyzer {
         // read the whole file
         let test: Test = serde_yaml::from_reader(&test_file).expect("Unable to parse test_file");
 
-        let crash_images_path = results.join("crash_images/index.yaml");
+        let crash_images_path = results_path.join("crash_images/index.yaml");
         if !crash_images_path.exists() {
             bail!("No crash_images index file found. Aborting!");
         }
@@ -146,7 +136,7 @@ impl ResultAnalyzer {
             serde_yaml::from_reader(&crash_images_file)
                 .expect("Unable to parse crash_images/index.yaml");
 
-        let semantic_states_path = results.join("semantic_states/index.yaml");
+        let semantic_states_path = results_path.join("semantic_states/index.yaml");
         if !semantic_states_path.exists() {
             bail!("No semantic_states index file found. Aborting!");
         }
@@ -162,15 +152,43 @@ impl ResultAnalyzer {
             state_vec
         };
 
-        println!("Command: {}", test.trace_cmd_suffix);
+        Ok(ResultAnalyzer {
+            results_path,
+            test_name,
+            test,
+            crash_images,
+            semantic_states,
+            sorted_states,
+        })
+    }
+
+    fn sorted_semantic_state_paths<'a>(
+        &'a self,
+        hashes: impl Iterator<Item = SemanticStateHash>,
+    ) -> impl Iterator<Item = PathBuf> + 'a {
+        let cmp = order_semantic_states(&self.crash_images);
+        let mut states: Vec<&SemanticState> = hashes.map(|h| &self.semantic_states[&h]).collect();
+        states.sort_by(|a, b| cmp(a, b));
+        states.into_iter().map(|s| {
+            self.results_path
+                .join("semantic_states")
+                .join(format!("{}.txt", s.hash))
+        })
+    }
+
+    pub fn analyze(&self, diff: bool, verbose: bool) -> Result<()> {
+        println!("{} {}", "Test:".bold(), self.test_name.bold());
         println!("");
-        let (checkpoint_start, checkpoint_end) = test.checkpoint_range.unwrap();
+
+        println!("Command: {}", self.test.trace_cmd_suffix);
+        println!("");
+        let (checkpoint_start, checkpoint_end) = self.test.checkpoint_range.unwrap();
 
         let mut checkpoint_states: HashMap<isize, BTreeSet<SemanticStateHash>> = HashMap::new();
         let mut checkpoint_first_fence: HashMap<isize, CheckpointFence> = HashMap::new();
         let mut state_has_fully_persisted: HashSet<SemanticStateHash> = HashSet::new();
 
-        for state in &sorted_states {
+        for state in &self.sorted_states {
             if !state.successful {
                 println!(
                     "{} {}",
@@ -180,7 +198,12 @@ impl ResultAnalyzer {
             }
 
             for image_hash in &state.originating_images {
-                for crash in &crash_images.get(image_hash).unwrap().originating_crashes {
+                for crash in &self
+                    .crash_images
+                    .get(image_hash)
+                    .unwrap()
+                    .originating_crashes
+                {
                     if let CrashPersistenceType::FullyPersisted { .. } = crash.persistence_type {
                         state_has_fully_persisted.insert(state.hash.clone());
                     }
@@ -234,7 +257,8 @@ impl ResultAnalyzer {
             for image_name in item.originating_images {
                 let mut heuristic_fences: Vec<usize> = Vec::new();
 
-                for crash in crash_images
+                for crash in self
+                    .crash_images
                     .get(&image_name)
                     .unwrap()
                     .originating_crashes
@@ -254,10 +278,11 @@ impl ResultAnalyzer {
                 }
                 if let HeuristicState::HeuristicApplied {
                     heuristic_images, ..
-                } = &crash_images.get(&image_name).unwrap().heuristic
+                } = &self.crash_images.get(&image_name).unwrap().heuristic
                 {
                     for heuristic_image_name in heuristic_images {
-                        for crash in crash_images
+                        for crash in self
+                            .crash_images
                             .get(heuristic_image_name)
                             .unwrap()
                             .originating_crashes
@@ -284,14 +309,14 @@ impl ResultAnalyzer {
                 }
             }
 
-            for (name, state) in semantic_states.clone() {
-                if new_item.states.clone().contains(&name) {
+            for (name, state) in &self.semantic_states {
+                if new_item.states.contains(&name) {
                     continue;
                 }
 
-                for image_name in state.originating_images {
+                for image_name in &state.originating_images {
                     if additional_images.contains(&image_name) {
-                        new_item.states.insert(name);
+                        new_item.states.insert(name.clone());
                         break;
                     }
                 }
@@ -373,12 +398,7 @@ impl ResultAnalyzer {
                     println!("");
                 }
                 if diff {
-                    print_diffs_first(sorted_semantic_state_paths(
-                        &semantic_states,
-                        &crash_images,
-                        &results,
-                        cp.states.iter().cloned(),
-                    ));
+                    print_diffs_first(self.sorted_semantic_state_paths(cp.states.iter().cloned()));
                 }
             } else {
                 println!(
@@ -403,12 +423,9 @@ impl ResultAnalyzer {
             } else {
                 println!("{}", "not atomic".red());
                 if diff {
-                    print_diffs_consecutive(sorted_semantic_state_paths(
-                        &semantic_states,
-                        &crash_images,
-                        &results,
-                        modded_states.iter().cloned(),
-                    ));
+                    print_diffs_consecutive(
+                        self.sorted_semantic_state_paths(modded_states.iter().cloned()),
+                    );
                 }
             }
         }
