@@ -39,6 +39,10 @@ enum Commands {
         /// comma seperated list of entries to filter. Options: all,read,write,fence,flush,hypercall
         #[clap(long)]
         filter: Option<String>,
+
+        /// filter entries that access these lines
+        #[clap(long)]
+        lines: Vec<usize>,
     },
 
     // Analyze a given Trace file
@@ -97,9 +101,10 @@ fn main() -> Result<()> {
             skip,
             count,
             filter,
+            lines,
         } => {
             let ta = TraceAnalyzer::new();
-            ta.read_trace(trace, vmlinux, filter, skip, count)?;
+            ta.read_trace(trace, vmlinux, filter, lines, skip, count)?;
         }
 
         Commands::AnalyzeTrace {

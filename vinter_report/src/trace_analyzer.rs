@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt::Write;
 use std::io::Write as IOWrite;
 use std::{collections::HashMap, fs::File, io::BufReader, path::PathBuf, time::Instant};
@@ -108,6 +109,7 @@ impl TraceAnalyzer {
         trace: PathBuf,
         vmlinux: Option<PathBuf>,
         filter: Option<String>,
+        lines: Vec<usize>,
         skip: Option<usize>,
         count: Option<usize>,
     ) -> Result<()> {
@@ -154,6 +156,16 @@ impl TraceAnalyzer {
         };
         let mut file = BufReader::new(File::open(&trace).context("could not open trace file")?);
 
+        let filtering_lines = !lines.is_empty();
+        let filter_lines: Box<dyn Fn(usize) -> bool> = if lines.is_empty() {
+            Box::new(|_: usize| true)
+        } else {
+            let lines: HashSet<usize> = HashSet::from_iter(lines);
+            Box::new(move |addr: usize| lines.contains(&(addr / CACHELINE_SIZE)))
+        };
+
+        let mut have_fenced_instr = false;
+
         let max_count = if let Some(c) = count {
             if c == 0 {
                 println!("Invalid parameter: --count 0 will be ignored.");
@@ -173,35 +185,45 @@ impl TraceAnalyzer {
             let entry = entry?;
 
             match entry.clone() {
-                TraceEntry::Write { metadata, .. } => {
-                    if trace_filter.write {
+                TraceEntry::Write {
+                    address, metadata, ..
+                } => {
+                    if trace_filter.write && filter_lines(address) {
                         println!("{:?}", entry);
 
                         let mut stacktrace = String::new();
                         get_kernel_stacktrace!(metadata; a2l; stacktrace; "\t");
                         print!("{}", stacktrace);
+
+                        have_fenced_instr = true;
                     }
                 }
                 TraceEntry::Fence { metadata, .. } => {
-                    if trace_filter.fence {
+                    if trace_filter.fence && (!filtering_lines || have_fenced_instr) {
                         println!("{:?}", entry);
 
                         let mut stacktrace = String::new();
                         get_kernel_stacktrace!(metadata; a2l; stacktrace; "\t");
                         print!("{}", stacktrace);
+
+                        have_fenced_instr = false;
                     }
                 }
-                TraceEntry::Flush { metadata, .. } => {
-                    if trace_filter.flush {
+                TraceEntry::Flush {
+                    address, metadata, ..
+                } => {
+                    if trace_filter.flush && filter_lines(address) {
                         println!("{:?}", entry);
 
                         let mut stacktrace = String::new();
                         get_kernel_stacktrace!(metadata; a2l; stacktrace; "\t");
                         print!("{}", stacktrace);
+
+                        have_fenced_instr = true;
                     }
                 }
-                TraceEntry::Read { .. } => {
-                    if trace_filter.read {
+                TraceEntry::Read { address, .. } => {
+                    if trace_filter.read && filter_lines(address) {
                         println!("{:?}", entry);
                     }
                 }
