@@ -68,12 +68,15 @@ enum Commands {
         /// Path to the test results (from vinter_trace2img)
         #[clap(value_parser)]
         results: PathBuf,
-        #[clap(long)]
         /// print diffs for potentially invalid states
+        #[clap(long)]
         diff: bool,
-        #[clap(short, long)]
         /// enable extra output
+        #[clap(short, long)]
         verbose: bool,
+        /// Rename semantic states to friendlier identifiers.
+        #[clap(long)]
+        rename_states: bool,
     },
 }
 
@@ -144,8 +147,12 @@ fn main() -> Result<()> {
             results,
             diff,
             verbose,
+            rename_states,
         } => {
-            let ra = ResultAnalyzer::new(results)?;
+            let mut ra = ResultAnalyzer::new(results)?;
+            if rename_states {
+                ra.rename_states()?;
+            }
             ra.analyze(diff, verbose)?;
         }
     }

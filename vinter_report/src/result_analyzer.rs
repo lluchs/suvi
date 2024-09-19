@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 
 use colored::Colorize;
 
@@ -14,12 +14,10 @@ use vinter_common::{
 };
 
 fn diff(file1: &Path, file2: &Path) {
-    let status = Command::new("git")
-        .arg("--no-pager")
-        .arg("diff")
-        .arg("-U1")
+    let status = Command::new("diff")
+        .arg("-a")
+        .arg("-u1")
         .arg("--color")
-        .arg("--no-index")
         .arg("--")
         .arg(file1.to_str().unwrap())
         .arg(file2.to_str().unwrap())
@@ -106,6 +104,7 @@ pub struct ResultAnalyzer {
     crash_images: HashMap<CrashImageHash, CrashImage>,
     semantic_states: HashMap<SemanticStateHash, SemanticState>,
     sorted_states: Vec<SemanticState>,
+    state_rename: HashMap<SemanticStateHash, String>,
 }
 
 impl ResultAnalyzer {
@@ -159,6 +158,7 @@ impl ResultAnalyzer {
             crash_images,
             semantic_states,
             sorted_states,
+            state_rename: HashMap::new(),
         })
     }
 
@@ -170,10 +170,54 @@ impl ResultAnalyzer {
         let mut states: Vec<&SemanticState> = hashes.map(|h| &self.semantic_states[&h]).collect();
         states.sort_by(|a, b| cmp(a, b));
         states.into_iter().map(|s| {
-            self.results_path
-                .join("semantic_states")
-                .join(format!("{}.txt", s.hash))
+            self.results_path.join("semantic_states").join(format!(
+                "{}.txt",
+                if let Some(rename) = self.state_rename.get(&s.hash) {
+                    rename.clone()
+                } else {
+                    s.hash.to_string()
+                }
+            ))
         })
+    }
+
+    pub fn rename_states(&mut self) -> Result<()> {
+        let width = self.semantic_states.len().checked_ilog10().unwrap_or(0) as usize + 1;
+        let mut checkpoint = -1isize;
+        let mut ctr = 0usize;
+        for state in &self.sorted_states {
+            let image = earliest_crash_image(&self.crash_images, state);
+            let crash = earliest_crash(image);
+            if crash.checkpoint_id != checkpoint {
+                checkpoint = crash.checkpoint_id;
+                ctr = 0;
+            }
+            let name = format!("c{}s{:0width$}", checkpoint, ctr, width = width);
+            ctr += 1;
+            let link_name = self
+                .results_path
+                .join("semantic_states")
+                .join(format!("{}.txt", &name));
+            if link_name.is_symlink() {
+                std::fs::remove_file(&link_name).context("could not remove old state symlink")?;
+            }
+            std::os::unix::fs::symlink(
+                format!("{}.txt", state.hash.get_hash().to_string()),
+                &link_name,
+            )
+            .context("could not create new state symlink")?;
+            self.state_rename.insert(state.hash.clone(), name);
+        }
+        Ok(())
+    }
+
+    /// Format a semantic state hash for output.
+    fn format_state_hash(&self, state: &SemanticStateHash) -> String {
+        if let Some(rename) = self.state_rename.get(state) {
+            rename.clone()
+        } else {
+            state.get_hash().to_string()
+        }
     }
 
     pub fn analyze(&self, diff: bool, verbose: bool) -> Result<()> {
@@ -192,7 +236,7 @@ impl ResultAnalyzer {
             if !state.successful {
                 println!(
                     "{} {}",
-                    state.hash.get_hash().to_string().red(),
+                    self.format_state_hash(&state.hash).red(),
                     ": state extraction not successful".red()
                 );
             }
@@ -325,11 +369,11 @@ impl ResultAnalyzer {
         }
 
         macro_rules! format_state {
-            ($state_name:expr) => {
-                if state_has_fully_persisted.contains($state_name) {
-                    print!("{}", $state_name.get_hash().to_string().green());
+            ($state_hash:expr) => {
+                if state_has_fully_persisted.contains($state_hash) {
+                    print!("{}", self.format_state_hash($state_hash).green());
                 } else {
-                    print!("{}", $state_name.get_hash().to_string().magenta());
+                    print!("{}", self.format_state_hash($state_hash).magenta());
                 }
             };
         }
@@ -386,7 +430,7 @@ impl ResultAnalyzer {
                     "final states: ".red()
                 );
                 for state in &cp.states {
-                    print!("{}", state.get_hash().to_string());
+                    print!("{}", self.format_state_hash(state));
                     print!(", ");
                 }
                 println!("");
@@ -404,13 +448,7 @@ impl ResultAnalyzer {
                 println!(
                     "{} {}",
                     "Single final state: ".green(),
-                    cp.states
-                        .iter()
-                        .next()
-                        .unwrap()
-                        .get_hash()
-                        .to_string()
-                        .green()
+                    self.format_state_hash(cp.states.first().unwrap()).green()
                 );
             }
             // TODO: Does this match our definition of atomic?
