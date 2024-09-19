@@ -4,6 +4,7 @@ use std::io::Write as IOWrite;
 use std::{collections::HashMap, fs::File, io::BufReader, path::PathBuf, time::Instant};
 
 use anyhow::{bail, Context, Result};
+use colored::Colorize;
 use vinter_common::{
     fptree::FailurePointTree,
     trace::{self, TraceEntry},
@@ -12,7 +13,7 @@ use vinter_common::{
 use vinter_common::{BugType, FPTBug};
 
 use crate::stacktrace::init_addr2line;
-use crate::{get_kernel_stacktrace, CACHELINE_SIZE};
+use crate::CACHELINE_SIZE;
 
 pub struct TraceFilter {
     pub read: bool,
@@ -76,6 +77,60 @@ impl Store {
     fn change_state(&mut self, new_state: StoreState) {
         self.state = new_state;
     }
+}
+
+fn print_trace_line(id: usize, action: &str, address: Option<usize>, arg: Option<&str>) {
+    print!("{} {}", format!("{:>10}", id).white(), action.yellow());
+    if let Some(address) = address {
+        print!(" {}", format!("0x{:x}", address).blue());
+    }
+    if let Some(arg) = arg {
+        print!(" {}", arg);
+    }
+    print!("\n");
+}
+
+fn print_content(content: &[u8]) {
+    let cfg = pretty_hex::HexConfig {
+        title: false,
+        ascii: true,
+        width: 0,
+        group: 0,
+        chunk: 1,
+        ..Default::default()
+    };
+    println!("{:11}{}", "", pretty_hex::config_hex(&content, cfg));
+}
+
+macro_rules! get_kernel_stacktrace {
+    ($metadata:expr; $a2l:expr; $output:expr; $padding:expr) => {
+        if let Some(a2l) = &$a2l {
+            if $metadata.in_kernel {
+                write!(
+                    $output,
+                    "{:width$}{} {}",
+                    "",
+                    "pc:".bright_black(),
+                    $crate::stacktrace::print_frame(a2l, $metadata.pc),
+                    width = $padding,
+                )
+                .unwrap();
+                if !$metadata.kernel_stacktrace.is_empty() {
+                    for (i, addr) in $metadata.kernel_stacktrace.iter().enumerate() {
+                        write!(
+                            $output,
+                            "{:width$}{} {}",
+                            "",
+                            format!("#{}:", i + 1).bright_black(),
+                            $crate::stacktrace::print_frame(a2l, *addr),
+                            width = $padding,
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+        }
+    };
 }
 
 pub struct TraceAnalyzer {
@@ -186,50 +241,90 @@ impl TraceAnalyzer {
 
             match entry.clone() {
                 TraceEntry::Write {
-                    address, metadata, ..
+                    id,
+                    address,
+                    metadata,
+                    size,
+                    content,
+                    non_temporal,
+                    ..
                 } => {
                     if trace_filter.write && filter_lines(address) {
-                        println!("{:?}", entry);
+                        print_trace_line(
+                            id,
+                            if non_temporal { "NT-Write" } else { "Write " },
+                            Some(address),
+                            Some(&format!("size {}", size)),
+                        );
+                        print_content(&content);
 
                         let mut stacktrace = String::new();
-                        get_kernel_stacktrace!(metadata; a2l; stacktrace; "\t");
+                        get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
                         print!("{}", stacktrace);
 
                         have_fenced_instr = true;
                     }
                 }
-                TraceEntry::Fence { metadata, .. } => {
+                TraceEntry::Fence {
+                    id,
+                    mnemonic,
+                    metadata,
+                    ..
+                } => {
                     if trace_filter.fence && (!filtering_lines || have_fenced_instr) {
-                        println!("{:?}", entry);
+                        print_trace_line(id, "Fence", None, Some(&mnemonic));
 
                         let mut stacktrace = String::new();
-                        get_kernel_stacktrace!(metadata; a2l; stacktrace; "\t");
+                        get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
                         print!("{}", stacktrace);
 
                         have_fenced_instr = false;
                     }
                 }
                 TraceEntry::Flush {
-                    address, metadata, ..
+                    id,
+                    address,
+                    mnemonic,
+                    metadata,
+                    ..
                 } => {
                     if trace_filter.flush && filter_lines(address) {
-                        println!("{:?}", entry);
+                        print_trace_line(id, "Flush", Some(address), Some(&mnemonic));
 
                         let mut stacktrace = String::new();
-                        get_kernel_stacktrace!(metadata; a2l; stacktrace; "\t");
+                        get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
                         print!("{}", stacktrace);
 
                         have_fenced_instr = true;
                     }
                 }
-                TraceEntry::Read { address, .. } => {
+                TraceEntry::Read {
+                    id,
+                    address,
+                    size,
+                    content,
+                    ..
+                } => {
                     if trace_filter.read && filter_lines(address) {
-                        println!("{:?}", entry);
+                        print_trace_line(
+                            id,
+                            "Read",
+                            Some(address),
+                            Some(&format!("size {}", size)),
+                        );
+                        print_content(&content);
                     }
                 }
-                TraceEntry::Hypercall { .. } => {
+                TraceEntry::Hypercall {
+                    id, action, value, ..
+                } => {
                     if trace_filter.hypercall {
-                        println!("{:?}", entry);
+                        print_trace_line(
+                            id,
+                            "Hypercall",
+                            None,
+                            Some(&format!("{} {}", action, value)),
+                        );
                     }
                 }
             }
@@ -437,7 +532,7 @@ impl TraceAnalyzer {
                         }
 
                         let mut stacktrace = String::new();
-                        get_kernel_stacktrace!(metadata; a2l; stacktrace; "      ");
+                        get_kernel_stacktrace!(metadata; a2l; stacktrace; 6);
 
                         if !stacktrace.is_empty() {
                             writeln!(formatted_output_string, "    Kernel Symbols:").unwrap();
