@@ -2,13 +2,14 @@ use anyhow::{bail, Result};
 
 use colored::Colorize;
 
+use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use vinter_common::{
-    CrashImage, CrashImageHash, CrashPersistenceType, HeuristicState, SemanticState,
+    CrashImage, CrashImageHash, CrashMetadata, CrashPersistenceType, HeuristicState, SemanticState,
     SemanticStateHash, Test,
 };
 
@@ -56,6 +57,64 @@ struct CheckpointFence {
     dirty_lines: BTreeSet<usize>,
 }
 
+/// Get the earliest crash by fence id leading to this crash image.
+fn earliest_crash(crash_image: &CrashImage) -> &CrashMetadata {
+    // unwrap: Every crash image always has at least one crash image
+    crash_image
+        .originating_crashes
+        .iter()
+        .reduce(|acc, e| acc.min(e))
+        .unwrap()
+}
+
+fn order_crash_images(a: &CrashImage, b: &CrashImage) -> Ordering {
+    earliest_crash(a).cmp(earliest_crash(b))
+}
+
+/// Get the earliest crash image leading to this semantic state.
+fn earliest_crash_image<'a>(
+    crash_images: &'a HashMap<CrashImageHash, CrashImage>,
+    state: &SemanticState,
+) -> &'a CrashImage {
+    // unwrap: Every semantic state always has at least one crash image
+    state
+        .originating_images
+        .iter()
+        .map(|hash| &crash_images[hash])
+        .reduce(|acc, e| match order_crash_images(acc, e) {
+            Ordering::Less | Ordering::Equal => acc,
+            Ordering::Greater => e,
+        })
+        .unwrap()
+}
+
+fn order_semantic_states<'a>(
+    crash_images: &'a HashMap<CrashImageHash, CrashImage>,
+) -> impl Fn(&SemanticState, &SemanticState) -> Ordering + 'a {
+    |a, b| {
+        order_crash_images(
+            earliest_crash_image(crash_images, a),
+            earliest_crash_image(crash_images, b),
+        )
+    }
+}
+
+fn sorted_semantic_state_paths<'a>(
+    semantic_states: &'a HashMap<SemanticStateHash, SemanticState>,
+    crash_images: &'a HashMap<CrashImageHash, CrashImage>,
+    results: &'a Path,
+    hashes: impl Iterator<Item = SemanticStateHash>,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    let cmp = order_semantic_states(crash_images);
+    let mut states: Vec<&SemanticState> = hashes.map(|h| &semantic_states[&h]).collect();
+    states.sort_by(|a, b| cmp(a, b));
+    states.into_iter().map(|s| {
+        results
+            .join("semantic_states")
+            .join(format!("{}.txt", s.hash))
+    })
+}
+
 pub struct ResultAnalyzer {}
 
 impl ResultAnalyzer {
@@ -83,8 +142,9 @@ impl ResultAnalyzer {
 
         let crash_images_file =
             File::open(crash_images_path).expect("Unable to read crash_images index file");
-        let images: HashMap<CrashImageHash, CrashImage> =
-            serde_yaml::from_reader(&crash_images_file).expect("Unable to parse crash_images_file");
+        let crash_images: HashMap<CrashImageHash, CrashImage> =
+            serde_yaml::from_reader(&crash_images_file)
+                .expect("Unable to parse crash_images/index.yaml");
 
         let semantic_states_path = results.join("semantic_states/index.yaml");
         if !semantic_states_path.exists() {
@@ -93,9 +153,14 @@ impl ResultAnalyzer {
 
         let semantic_states_file =
             File::open(semantic_states_path).expect("Unable to read semantic_states index file");
-        let states: HashMap<SemanticStateHash, SemanticState> =
+        let semantic_states: HashMap<SemanticStateHash, SemanticState> =
             serde_yaml::from_reader(&semantic_states_file)
-                .expect("Unable to parse semantic_states_file");
+                .expect("Unable to parse semantic_states/index.yaml");
+        let sorted_states = {
+            let mut state_vec: Vec<SemanticState> = semantic_states.values().cloned().collect();
+            state_vec.sort_by(order_semantic_states(&crash_images));
+            state_vec
+        };
 
         println!("Command: {}", test.trace_cmd_suffix);
         println!("");
@@ -103,34 +168,35 @@ impl ResultAnalyzer {
 
         let mut checkpoint_states: HashMap<isize, BTreeSet<SemanticStateHash>> = HashMap::new();
         let mut checkpoint_first_fence: HashMap<isize, CheckpointFence> = HashMap::new();
-        let mut state_has_fully_persisted: Vec<SemanticStateHash> = Vec::new();
+        let mut state_has_fully_persisted: HashSet<SemanticStateHash> = HashSet::new();
 
-        for (name, state) in states.clone() {
+        for state in &sorted_states {
             if !state.successful {
                 println!(
                     "{} {}",
-                    name.get_hash().to_string().red(),
+                    state.hash.get_hash().to_string().red(),
                     ": state extraction not successful".red()
                 );
             }
 
-            for image_name in state.originating_images {
-                for crash in &images.get(&image_name).unwrap().originating_crashes {
+            for image_hash in &state.originating_images {
+                for crash in &crash_images.get(image_hash).unwrap().originating_crashes {
                     if let CrashPersistenceType::FullyPersisted { .. } = crash.persistence_type {
-                        state_has_fully_persisted.push(name);
+                        state_has_fully_persisted.insert(state.hash.clone());
                     }
                     let checkpoint_id = crash.checkpoint_id;
-                    let mut statevec = if checkpoint_states.contains_key(&checkpoint_id) {
-                        checkpoint_states.get(&checkpoint_id).unwrap().clone()
+                    let mut statevec = if let Some(s) = checkpoint_states.get(&checkpoint_id) {
+                        s.clone()
                     } else {
                         BTreeSet::new()
                     };
-                    statevec.insert(name);
+                    statevec.insert(state.hash.clone());
                     checkpoint_states.insert(checkpoint_id, statevec);
 
-                    if !checkpoint_first_fence.contains_key(&checkpoint_id)
-                        || checkpoint_first_fence.get(&checkpoint_id).unwrap().fence_id
-                            > crash.fence_id
+                    if checkpoint_first_fence
+                        .get(&checkpoint_id)
+                        .map(|s| s.fence_id > crash.fence_id)
+                        .unwrap_or(true)
                     {
                         checkpoint_first_fence.insert(
                             checkpoint_id,
@@ -147,11 +213,11 @@ impl ResultAnalyzer {
                     {
                         let mut cp_fence =
                             checkpoint_first_fence.get(&checkpoint_id).unwrap().clone();
-                        cp_fence.states.insert(name);
+                        cp_fence.states.insert(state.hash.clone());
 
                         if let CrashPersistenceType::FullyPersisted { .. } = crash.persistence_type
                         {
-                            cp_fence.originating_images.insert(image_name);
+                            cp_fence.originating_images.insert(image_hash.clone());
                         }
 
                         checkpoint_first_fence.insert(checkpoint_id, cp_fence);
@@ -168,7 +234,12 @@ impl ResultAnalyzer {
             for image_name in item.originating_images {
                 let mut heuristic_fences: Vec<usize> = Vec::new();
 
-                for crash in images.get(&image_name).unwrap().originating_crashes.clone() {
+                for crash in crash_images
+                    .get(&image_name)
+                    .unwrap()
+                    .originating_crashes
+                    .clone()
+                {
                     if let CrashPersistenceType::FullyPersisted { dirty_lines } =
                         crash.persistence_type
                     {
@@ -183,10 +254,10 @@ impl ResultAnalyzer {
                 }
                 if let HeuristicState::HeuristicApplied {
                     heuristic_images, ..
-                } = &images.get(&image_name).unwrap().heuristic
+                } = &crash_images.get(&image_name).unwrap().heuristic
                 {
                     for heuristic_image_name in heuristic_images {
-                        for crash in images
+                        for crash in crash_images
                             .get(heuristic_image_name)
                             .unwrap()
                             .originating_crashes
@@ -213,7 +284,7 @@ impl ResultAnalyzer {
                 }
             }
 
-            for (name, state) in states.clone() {
+            for (name, state) in semantic_states.clone() {
                 if new_item.states.clone().contains(&name) {
                     continue;
                 }
@@ -302,11 +373,12 @@ impl ResultAnalyzer {
                     println!("");
                 }
                 if diff {
-                    print_diffs_first(
-                        cp.states
-                            .iter()
-                            .map(|s| results.join("semantic_states").join(format!("{}.txt", s))),
-                    );
+                    print_diffs_first(sorted_semantic_state_paths(
+                        &semantic_states,
+                        &crash_images,
+                        &results,
+                        cp.states.iter().cloned(),
+                    ));
                 }
             } else {
                 println!(
@@ -331,11 +403,12 @@ impl ResultAnalyzer {
             } else {
                 println!("{}", "not atomic".red());
                 if diff {
-                    print_diffs_consecutive(
-                        modded_states
-                            .iter()
-                            .map(|s| results.join("semantic_states").join(format!("{}.txt", s))),
-                    );
+                    print_diffs_consecutive(sorted_semantic_state_paths(
+                        &semantic_states,
+                        &crash_images,
+                        &results,
+                        modded_states.iter().cloned(),
+                    ));
                 }
             }
         }

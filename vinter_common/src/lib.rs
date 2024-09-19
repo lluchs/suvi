@@ -64,7 +64,7 @@ impl FPTBug {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(PartialEq, PartialOrd, Eq, Ord, Debug, Clone, Serialize, Deserialize)]
 pub enum CrashPersistenceType {
     /// We always create an image at a checkpoint, even if there are no writes.
     NoWrites,
@@ -84,7 +84,7 @@ pub enum CrashPersistenceType {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(PartialEq, Eq, PartialOrd, Ord, Debug, Clone, Serialize, Deserialize)]
 pub struct CrashMetadata {
     pub fence_id: usize,
     /// -1 is before the first checkpoint
