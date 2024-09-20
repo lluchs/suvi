@@ -9,13 +9,11 @@ use vinter_common::CrashPersistenceType;
 use crate::config::{CacheMode, CrashImageGeneratorOptions};
 use crate::set::{random_bitvec, random_subsets_limit};
 use crate::{MemoryImage, MemoryImageMmap};
-use vinter_common::trace::Metadata;
 
 #[derive(Debug, Clone)]
 pub struct MemoryWrite {
     pub address_start: usize,
     pub value: Vec<u8>,
-    pub metadata: Metadata,
     /// Counter for sorting strongly-ordered cached writes.
     counter: u64,
 }
@@ -159,14 +157,7 @@ impl X86PersistentMemory {
         self.image.len()
     }
 
-    pub fn write(
-        &mut self,
-        trace_id: usize,
-        address: usize,
-        value: &[u8],
-        non_temporal: bool,
-        metadata: &Metadata,
-    ) {
+    pub fn write(&mut self, trace_id: usize, address: usize, value: &[u8], non_temporal: bool) {
         let address_stop = address + value.len();
         let split_address_ranges = {
             let start = address - address % 8;
@@ -194,7 +185,6 @@ impl X86PersistentMemory {
             let write = MemoryWrite {
                 address_start: address_range.start,
                 value: value[(address_range.start - address)..(address_range.end - address)].into(),
-                metadata: metadata.clone(),
                 counter: self.write_counter,
             };
             self.write_counter += 1;
@@ -210,7 +200,6 @@ impl X86PersistentMemory {
                     let fake_write = MemoryWrite {
                         address_start: line_address,
                         value: self.read(line_address, CACHELINE_SIZE),
-                        metadata: Metadata::default(),
                         counter: self.write_counter,
                     };
                     let line = get_line!();
@@ -230,7 +219,7 @@ impl X86PersistentMemory {
                     });
                     let data = self.read(line_address, CACHELINE_SIZE);
                     get_line!().unordered_writes.clear();
-                    self.write(trace_id, line_address, &data, false, &Metadata::default());
+                    self.write(trace_id, line_address, &data, false);
                     get_line!().flush_all();
                 }
                 let line = get_line!();

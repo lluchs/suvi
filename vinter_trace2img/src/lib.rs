@@ -64,11 +64,11 @@ impl MemoryReplayer {
                     size: _,
                     content,
                     non_temporal,
-                    metadata,
+                    metadata: _,
                 }) => {
                     self.mem
                         .borrow_mut()
-                        .write(*id, *address, content, *non_temporal, metadata);
+                        .write(*id, *address, content, *non_temporal);
                 }
                 Ok(TraceEntry::Fence { .. }) => {
                     // A fence persists all flushed cachelines. For crash image
