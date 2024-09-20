@@ -84,6 +84,8 @@ impl DirtyCacheLine {
 
 #[derive(PartialEq, Eq, Hash, Clone, Copy, Debug, Serialize)]
 pub enum WarningType {
+    /// The trace contained clflush, whose ordering is not supported.
+    ClflushOrderingNotImplemented,
     /// A non-temporal store to a dirty cache line.
     NTStoreAfterCachedStore,
     /// A cached store to a line with pending NT stores.
@@ -96,6 +98,8 @@ pub enum WarningType {
     PartialOrderedWriteCutoffReached,
     /// There were both NT stores and cached stores to different cache lines.
     MixedStores,
+    /// Encountered a fence without current writes. Might indicate a performance bug.
+    FenceWithoutPendingLines,
 }
 
 /// A warning is an inaccuracy in the model that might lead to missed bugs.
@@ -241,9 +245,23 @@ impl X86PersistentMemory {
         }
     }
 
-    pub fn fence(&mut self) {
+    pub fn clflush(&mut self, trace_id: usize, address: usize) {
+        self.warnings.push(Warning {
+            trace_id,
+            what: WarningType::ClflushOrderingNotImplemented,
+        });
+        self.clwb(address);
+    }
+
+    pub fn fence(&mut self, trace_id: usize) {
         // A fence consumes all pending lines.
         let pending_lines = std::mem::take(&mut self.pending_lines);
+        if pending_lines.is_empty() {
+            self.warnings.push(Warning {
+                trace_id,
+                what: WarningType::FenceWithoutPendingLines,
+            });
+        }
         for line_number in pending_lines {
             self.fence_line(line_number);
         }
@@ -309,7 +327,7 @@ impl X86PersistentMemory {
         for line_number in lines {
             self.clwb(line_number * CACHELINE_SIZE);
         }
-        self.fence();
+        self.fence(0);
         assert!(self.unpersisted_content.is_empty());
         assert!(self.pending_lines.is_empty());
         assert!(self.global_ordered_writes.is_empty());

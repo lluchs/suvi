@@ -51,11 +51,11 @@ impl MemoryReplayer {
         &'a mut self,
         file: impl BufRead + 'a,
     ) -> impl Iterator<Item = Result<trace::TraceEntry>> + 'a {
-        let mut deferred_fence = false;
+        let mut deferred_fence = None;
         trace::parse_trace_file_bin(file).map(move |entry| {
-            if deferred_fence {
-                self.mem.borrow_mut().fence();
-                deferred_fence = false;
+            if let Some(id) = deferred_fence {
+                self.mem.borrow_mut().fence(id);
+                deferred_fence = None;
             }
             match &entry {
                 Ok(TraceEntry::Write {
@@ -70,30 +70,25 @@ impl MemoryReplayer {
                         .borrow_mut()
                         .write(*id, *address, content, *non_temporal);
                 }
-                Ok(TraceEntry::Fence { .. }) => {
+                Ok(TraceEntry::Fence { id, .. }) => {
                     // A fence persists all flushed cachelines. For crash image
                     // generation, we still need to see these flushed lines, so
                     // defer the flush until the next iteration.
-                    deferred_fence = true;
+                    deferred_fence = Some(*id);
                 }
                 Ok(TraceEntry::Flush {
-                    id: _,
+                    id,
                     mnemonic,
                     address,
                     ..
                 }) => {
                     let mut mem = self.mem.borrow_mut();
                     match mnemonic.as_ref() {
-                        "clwb" => {
+                        "clwb" | "clflushopt" => {
                             mem.clwb(*address);
                         }
                         "clflush" => {
-                            mem.clwb(*address);
-                            // Note that this fence is not completely correct (in that we may lose
-                            // bugs), as clflushes are only ordered among themselves (and some other
-                            // things), but *not* among CLFLUSHOPT and CLWB.  However applications
-                            // usually don't mix those anyway.
-                            mem.fence();
+                            mem.clflush(*id, *address);
                         }
                         m => {
                             bail!("unknown flush mnemonic {}", m);
