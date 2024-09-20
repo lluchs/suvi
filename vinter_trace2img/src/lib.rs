@@ -980,6 +980,21 @@ impl GenericCrashImageGenerator {
         }
         self.warnings = warnings;
 
+        // Check that replay was correct by comparing with final.img from the tracer.
+        if let Ok(final_img) = File::open(self.output_dir.join("final.img")) {
+            let mut mem = replayer_mem.borrow_mut();
+            mem.persist_unpersisted();
+            let replay_hash = blake3::hash(&mem.image);
+            let final_hash = blake3::Hasher::new().update_reader(final_img)?.finalize();
+            if replay_hash != final_hash {
+                println!("BUG: replay result does not match final.img");
+                println!("     replay: {}", replay_hash);
+                println!("     final:  {}", final_hash);
+            }
+        } else {
+            println!("Warning: could not open final.img to check replay correctness");
+        }
+
         Ok(fences_or_flushes_with_writes)
     }
 
