@@ -546,7 +546,6 @@ impl GenericCrashImageGenerator {
 
         procbuild
             .args(["--trace-what", "read,hypercall"])
-            .args(["--begin-trace", "hypercall"])
             .arg("--run")
             .arg(full_cmd)
             .arg(&self.vm_config_path);
@@ -790,7 +789,7 @@ impl GenericCrashImageGenerator {
                 if let HeuristicState::NotConsidered = fully_persisted_img.heuristic {
                     let include_lines: HashSet<usize> =
                         if let CrashImageGenerator::Heuristic = self.generator_options.algorithm {
-                            self.reads_heuristic(&fully_persisted_img_hash, &fully_persisted_mem)?
+                            self.reads_heuristic(&fully_persisted_img_hash, mem)?
                         } else {
                             // Without heuristic, consider all modified lines.
                             fully_persisted_img.heuristic = HeuristicState::AllConsidered {
