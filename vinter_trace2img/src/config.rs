@@ -80,7 +80,7 @@ impl Default for CrashImageGeneratorOptions {
             algorithm: CrashImageGenerator::Heuristic,
             cache_mode: CacheMode::Volatile,
             max_subsets_log2: 4,
-            max_partial_write_count: 5,
+            max_partial_write_count: 16,
         }
     }
 }
