@@ -120,6 +120,8 @@ pub struct X86PersistentMemory {
     pending_lines: HashSet<usize>,
     /// Counter for global ordering of cached writes.
     write_counter: u64,
+    /// Value of `write_counter` at the last fence.
+    fenced_until: u64,
     /// maps line number (== address / CACHELINE_SIZE) to dirty cache line
     pub unpersisted_content: HashMap<usize, DirtyCacheLine>,
     /// eADR simulation: strongly ordered cached writes
@@ -134,6 +136,7 @@ impl X86PersistentMemory {
             options,
             pending_lines: HashSet::new(),
             write_counter: 0,
+            fenced_until: 0,
             unpersisted_content: HashMap::new(),
             global_ordered_writes: Vec::new(),
             warnings: Vec::new(),
@@ -147,6 +150,7 @@ impl X86PersistentMemory {
             options: self.options.clone(),
             pending_lines: self.pending_lines.clone(),
             write_counter: self.write_counter,
+            fenced_until: self.fenced_until,
             unpersisted_content: self.unpersisted_content.clone(),
             global_ordered_writes: self.global_ordered_writes.clone(),
             warnings: self.warnings.clone(),
@@ -186,12 +190,12 @@ impl X86PersistentMemory {
                         .or_insert_with(DirtyCacheLine::new)
                 };
             }
+            self.write_counter += 1;
             let write = MemoryWrite {
                 address_start: address_range.start,
                 value: value[(address_range.start - address)..(address_range.end - address)].into(),
                 counter: self.write_counter,
             };
-            self.write_counter += 1;
 
             if non_temporal {
                 // NT-stores to a line present in the caches will cause an eviction.
@@ -267,6 +271,8 @@ impl X86PersistentMemory {
         }
         // We keep track of ordered lines at cache line level as well, so we can just clear here.
         self.global_ordered_writes.clear();
+        // All remaining unflushed ordered writes are still guaranteed to be completed now.
+        self.fenced_until = self.write_counter;
     }
 
     fn fence_line(&mut self, line_number: usize) {
@@ -482,8 +488,15 @@ impl X86PersistentMemory {
                 .flat_map(|line| self.unpersisted_content[line].ordered_writes.iter())
                 .collect();
             all_writes.sort_by_key(|w| w.counter);
+            // Find the index of the first unfenced write.
+            let unfenced_idx = all_writes
+                .iter()
+                .position(|w| w.counter > self.fenced_until)
+                .unwrap_or(all_writes.len());
 
-            if all_writes.len().saturating_sub(1) > self.options.max_partial_write_count as usize {
+            if all_writes.len().saturating_sub(unfenced_idx + 1)
+                > self.options.max_partial_write_count as usize
+            {
                 let warning = Warning {
                     trace_id,
                     what: WarningType::PartialOrderedWriteCutoffReached,
@@ -496,7 +509,7 @@ impl X86PersistentMemory {
             // For this sequence of writes to the selected lines, select N cutoffs and yield images with these writes.
             for write_limit in rng
                 .choose_multiple(
-                    1..(all_writes.len()),
+                    std::cmp::max(unfenced_idx as usize, 1)..(all_writes.len()),
                     self.options.max_partial_write_count as usize,
                 )
                 .iter()
