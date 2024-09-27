@@ -143,7 +143,6 @@ const WC_CHUNK_SIZE: usize = 8;
 pub struct X86PersistentMemory {
     pub image: MemoryImageMmap,
     options: CrashImageGeneratorOptions,
-    pending_lines: HashSet<usize>,
     /// Counter for global ordering of cached writes.
     write_counter: u64,
     /// Value of `write_counter` at the last fence.
@@ -160,7 +159,6 @@ impl X86PersistentMemory {
         Ok(X86PersistentMemory {
             image,
             options,
-            pending_lines: HashSet::new(),
             write_counter: 0,
             fenced_until: 0,
             unpersisted_content: HashMap::new(),
@@ -174,7 +172,6 @@ impl X86PersistentMemory {
         Ok(X86PersistentMemory {
             image: self.image.try_clone()?,
             options: self.options.clone(),
-            pending_lines: self.pending_lines.clone(),
             write_counter: self.write_counter,
             fenced_until: self.fenced_until,
             unpersisted_content: self.unpersisted_content.clone(),
@@ -248,7 +245,6 @@ impl X86PersistentMemory {
                 } else {
                     unreachable!()
                 }
-                self.pending_lines.insert(line_number);
             } else {
                 // Cached writes after NT stores force an ordering of the NT stores as well.
                 // Clear NT stores and insert them as flushed 8 byte ordered stores.
@@ -282,7 +278,6 @@ impl X86PersistentMemory {
                     if self.options.cache_mode == CacheMode::Persistent {
                         self.global_ordered_writes.push(write);
                         *flushed_index = stores.len();
-                        self.pending_lines.insert(line_number);
                     }
                 }
             }
@@ -292,7 +287,6 @@ impl X86PersistentMemory {
     pub fn clwb(&mut self, address: usize) {
         let line_number = address / CACHELINE_SIZE;
         if let Some(line) = self.unpersisted_content.get_mut(&line_number) {
-            self.pending_lines.insert(line_number);
             line.flush_all();
         }
     }
@@ -306,35 +300,24 @@ impl X86PersistentMemory {
     }
 
     pub fn fence(&mut self, trace_id: usize) {
-        // A fence consumes all pending lines.
-        let pending_lines = std::mem::take(&mut self.pending_lines);
-        if pending_lines.is_empty() {
+        let mut had_write = false;
+        self.unpersisted_content.retain(|_, line| {
+            for write in line.drain_flushed_stores() {
+                write.apply_to(&mut self.image);
+                had_write = true;
+            }
+            !line.is_empty()
+        });
+        if !had_write {
             self.warnings.push(Warning {
                 trace_id,
                 what: WarningType::FenceWithoutPendingLines,
             });
         }
-        for line_number in pending_lines {
-            self.fence_line(line_number);
-        }
         // We keep track of ordered lines at cache line level as well, so we can just clear here.
         self.global_ordered_writes.clear();
         // All remaining unflushed ordered writes are still guaranteed to be completed now.
         self.fenced_until = self.write_counter;
-    }
-
-    fn fence_line(&mut self, line_number: usize) {
-        if let Some(line) = self.unpersisted_content.get_mut(&line_number) {
-            for write in line.drain_flushed_stores() {
-                write.apply_to(&mut self.image);
-            }
-            if line.is_empty() {
-                self.unpersisted_content.remove(&line_number);
-            }
-            self.pending_lines.remove(&line_number);
-        } else {
-            unreachable!();
-        }
     }
 
     /// Read bytes within a single cache line.
@@ -373,7 +356,6 @@ impl X86PersistentMemory {
         }
         self.fence(0);
         assert!(self.unpersisted_content.is_empty());
-        assert!(self.pending_lines.is_empty());
         assert!(self.global_ordered_writes.is_empty());
     }
 
