@@ -148,7 +148,7 @@ pub struct X86PersistentMemory {
     /// Value of `write_counter` at the last fence.
     fenced_until: u64,
     /// maps line number (== address / CACHELINE_SIZE) to dirty cache line
-    pub unpersisted_content: HashMap<usize, DirtyCacheLine>,
+    pub dirty_lines: HashMap<usize, DirtyCacheLine>,
     /// eADR simulation: strongly ordered cached writes
     pub global_ordered_writes: Vec<MemoryWrite>,
     pub warnings: Vec<Warning>,
@@ -161,7 +161,7 @@ impl X86PersistentMemory {
             options,
             write_counter: 0,
             fenced_until: 0,
-            unpersisted_content: HashMap::new(),
+            dirty_lines: HashMap::new(),
             global_ordered_writes: Vec::new(),
             warnings: Vec::new(),
         })
@@ -174,7 +174,7 @@ impl X86PersistentMemory {
             options: self.options.clone(),
             write_counter: self.write_counter,
             fenced_until: self.fenced_until,
-            unpersisted_content: self.unpersisted_content.clone(),
+            dirty_lines: self.dirty_lines.clone(),
             global_ordered_writes: self.global_ordered_writes.clone(),
             warnings: self.warnings.clone(),
         })
@@ -216,7 +216,7 @@ impl X86PersistentMemory {
                 // NT-stores to a line present in the caches will cause an eviction.
                 // Convert previous cached writes to a fake NT store so that NT crash images have the correct contents.
                 if self
-                    .unpersisted_content
+                    .dirty_lines
                     .get(&line_number)
                     .map_or(false, |l| l.has_cached_stores())
                 {
@@ -229,7 +229,7 @@ impl X86PersistentMemory {
                         value: self.read(line_address, CACHELINE_SIZE),
                         counter: self.write_counter,
                     };
-                    self.unpersisted_content.insert(
+                    self.dirty_lines.insert(
                         line_number,
                         DirtyCacheLine::NTStores {
                             stores: vec![fake_write],
@@ -237,7 +237,7 @@ impl X86PersistentMemory {
                     );
                 }
                 if let DirtyCacheLine::NTStores { stores } = self
-                    .unpersisted_content
+                    .dirty_lines
                     .entry(line_number)
                     .or_insert(DirtyCacheLine::NTStores { stores: Vec::new() })
                 {
@@ -249,7 +249,7 @@ impl X86PersistentMemory {
                 // Cached writes after NT stores force an ordering of the NT stores as well.
                 // Clear NT stores and insert them as flushed 8 byte ordered stores.
                 if self
-                    .unpersisted_content
+                    .dirty_lines
                     .get(&line_number)
                     .map_or(false, |l| l.has_nt_stores())
                 {
@@ -258,9 +258,9 @@ impl X86PersistentMemory {
                         what: WarningType::CachedStoreAfterNTStore,
                     });
                     let data = self.read(line_address, CACHELINE_SIZE);
-                    self.unpersisted_content.remove(&line_number);
+                    self.dirty_lines.remove(&line_number);
                     self.write(trace_id, line_address, &data, false);
-                    self.unpersisted_content
+                    self.dirty_lines
                         .get_mut(&line_number)
                         .unwrap() // line was inserted by write()
                         .flush_all();
@@ -268,12 +268,14 @@ impl X86PersistentMemory {
                 if let DirtyCacheLine::CachedStores {
                     stores,
                     flushed_index,
-                } = self.unpersisted_content.entry(line_number).or_insert(
-                    DirtyCacheLine::CachedStores {
+                } = self
+                    .dirty_lines
+                    .entry(line_number)
+                    .or_insert(DirtyCacheLine::CachedStores {
                         stores: Vec::new(),
                         flushed_index: 0,
-                    },
-                ) {
+                    })
+                {
                     stores.push(write.clone());
                     if self.options.cache_mode == CacheMode::Persistent {
                         self.global_ordered_writes.push(write);
@@ -286,7 +288,7 @@ impl X86PersistentMemory {
 
     pub fn clwb(&mut self, address: usize) {
         let line_number = address / CACHELINE_SIZE;
-        if let Some(line) = self.unpersisted_content.get_mut(&line_number) {
+        if let Some(line) = self.dirty_lines.get_mut(&line_number) {
             line.flush_all();
         }
     }
@@ -301,7 +303,7 @@ impl X86PersistentMemory {
 
     pub fn fence(&mut self, trace_id: usize) {
         let mut had_write = false;
-        self.unpersisted_content.retain(|_, line| {
+        self.dirty_lines.retain(|_, line| {
             for write in line.drain_flushed_stores() {
                 write.apply_to(&mut self.image);
                 had_write = true;
@@ -334,7 +336,7 @@ impl X86PersistentMemory {
         let range = address..(address + size);
         let mut content: Vec<u8> = self.image[range.clone()].into();
 
-        if let Some(line) = self.unpersisted_content.get(&line_number) {
+        if let Some(line) = self.dirty_lines.get(&line_number) {
             for write in line.iter_stores() {
                 let overlap = range_overlap(&range, &write.address_range());
                 if !overlap.is_empty() {
@@ -350,17 +352,17 @@ impl X86PersistentMemory {
     }
 
     pub fn persist_unpersisted(&mut self) {
-        let lines: Vec<usize> = self.unpersisted_content.keys().copied().collect();
+        let lines: Vec<usize> = self.dirty_lines.keys().copied().collect();
         for line_number in lines {
             self.clwb(line_number * CACHELINE_SIZE);
         }
         self.fence(0);
-        assert!(self.unpersisted_content.is_empty());
+        assert!(self.dirty_lines.is_empty());
         assert!(self.global_ordered_writes.is_empty());
     }
 
     pub fn print_unpersisted(&self) {
-        let mut lines: Vec<(&usize, &DirtyCacheLine)> = self.unpersisted_content.iter().collect();
+        let mut lines: Vec<(&usize, &DirtyCacheLine)> = self.dirty_lines.iter().collect();
         lines.sort_by_key(|(line_number, _)| *line_number);
         for (line_number, line) in lines {
             println!("unpersisted line {}:\n  {:?}", *line_number, line);
@@ -407,7 +409,7 @@ impl X86PersistentMemory {
         let unordered_lines: Vec<usize> = include_lines
             .iter()
             .copied()
-            .filter(|line| self.unpersisted_content[line].has_nt_stores())
+            .filter(|line| self.dirty_lines[line].has_nt_stores())
             .collect();
         if include_lines.len() != unordered_lines.len() {
             self.warnings.push(Warning {
@@ -427,14 +429,11 @@ impl X86PersistentMemory {
         for lines in random_subsets {
             let mut image = self.image.try_clone()?;
             // Assume that there are no overlapping stores (performance!) and apply all writes to that line.
-            for write in lines
-                .iter()
-                .flat_map(|l| self.unpersisted_content[l].iter_stores())
-            {
+            for write in lines.iter().flat_map(|l| self.dirty_lines[l].iter_stores()) {
                 write.apply_to(&mut image);
             }
             let mut dirty_lines: HashSet<usize> = self
-                .unpersisted_content
+                .dirty_lines
                 .keys()
                 .copied()
                 .collect::<HashSet<_>>()
@@ -480,7 +479,7 @@ impl X86PersistentMemory {
         let include_lines: Vec<usize> = include_lines
             .iter()
             .copied()
-            .filter(|line| self.unpersisted_content[line].has_cached_stores())
+            .filter(|line| self.dirty_lines[line].has_cached_stores())
             .collect();
         if include_lines.len() > self.options.max_subsets_log2 as usize {
             self.warnings.push(Warning {
@@ -495,7 +494,7 @@ impl X86PersistentMemory {
             // Collect all writes to these lines.
             let mut all_writes: Vec<&MemoryWrite> = lines
                 .iter()
-                .flat_map(|line| self.unpersisted_content[line].iter_stores())
+                .flat_map(|line| self.dirty_lines[line].iter_stores())
                 .collect();
             all_writes.sort_by_key(|w| w.counter);
             // Find the index of the first unfenced write.
@@ -536,7 +535,7 @@ impl X86PersistentMemory {
                     // Dirty lines are all lines that are not (fully) persisted in this image.
                     // First, all lines that are not in `lines` at all.
                     dirty_lines: self
-                        .unpersisted_content
+                        .dirty_lines
                         .keys()
                         .copied()
                         .collect::<HashSet<_>>()
@@ -549,11 +548,7 @@ impl X86PersistentMemory {
                                 .iter()
                                 .copied()
                                 .filter(|line| {
-                                    self.unpersisted_content[line]
-                                        .iter_stores()
-                                        .last()
-                                        .unwrap()
-                                        .counter
+                                    self.dirty_lines[line].iter_stores().last().unwrap().counter
                                         > all_writes[write_limit - 1].counter
                                 })
                                 .collect(),

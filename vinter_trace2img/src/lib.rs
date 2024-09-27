@@ -674,7 +674,7 @@ impl GenericCrashImageGenerator {
                     let min_line_number = address / CACHELINE_SIZE;
                     let max_line_number = (address + size - 1) / CACHELINE_SIZE;
                     for line_number in min_line_number..=max_line_number {
-                        if let Some(line) = mem.unpersisted_content.get(&line_number) {
+                        if let Some(line) = mem.dirty_lines.get(&line_number) {
                             if line.overlaps_access(address, size) {
                                 read_lines.insert(line_number);
                             }
@@ -694,7 +694,7 @@ impl GenericCrashImageGenerator {
         // unwrap: will never panic since we inserted the image above.
         self.crash_images.get_mut(hash).unwrap().heuristic = HeuristicState::HeuristicApplied {
             heuristic_images: Vec::new(),
-            modified_lines: mem.unpersisted_content.len(),
+            modified_lines: mem.dirty_lines.len(),
             read_lines: read_lines.len(),
         };
 
@@ -743,7 +743,7 @@ impl GenericCrashImageGenerator {
             }
         }
 
-        let no_writes = mem.unpersisted_content.is_empty();
+        let no_writes = mem.dirty_lines.is_empty();
 
         // At each relevant fence, create crash images:
         // 1. with no pending writes persisted
@@ -772,7 +772,7 @@ impl GenericCrashImageGenerator {
         fully_persisted_img.originating_crashes.push(CrashMetadata {
             fence_id,
             persistence_type: CrashPersistenceType::FullyPersisted {
-                dirty_lines: mem.unpersisted_content.keys().copied().collect(),
+                dirty_lines: mem.dirty_lines.keys().copied().collect(),
             },
             checkpoint_id,
         });
@@ -788,9 +788,9 @@ impl GenericCrashImageGenerator {
                         } else {
                             // Without heuristic, consider all modified lines.
                             fully_persisted_img.heuristic = HeuristicState::AllConsidered {
-                                modified_lines: mem.unpersisted_content.len(),
+                                modified_lines: mem.dirty_lines.len(),
                             };
-                            mem.unpersisted_content.keys().copied().collect()
+                            mem.dirty_lines.keys().copied().collect()
                         };
                     // Do we have any unpersisted reads?
                     if !include_lines.is_empty() {
