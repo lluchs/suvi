@@ -37,47 +37,73 @@ impl MemoryWrite {
     }
 }
 
-#[derive(Clone)]
-pub struct DirtyCacheLine {
+#[derive(Clone, Debug)]
+pub enum DirtyCacheLine {
     /// Weakly ordered non-temporal stores.
-    unordered_writes: Vec<MemoryWrite>,
+    NTStores { stores: Vec<MemoryWrite> },
     /// Strongly ordered writes to cache.
-    ordered_writes: Vec<MemoryWrite>,
-    /// everything up until but excluding this index in `ordered_writes` has been marked for flushing
-    flushed_index: usize,
-}
-
-impl Default for DirtyCacheLine {
-    fn default() -> Self {
-        Self::new()
-    }
+    CachedStores {
+        stores: Vec<MemoryWrite>,
+        /// everything up until but excluding this index in `ordered_writes` has been marked for flushing
+        flushed_index: usize,
+    },
 }
 
 impl DirtyCacheLine {
-    fn new() -> Self {
-        DirtyCacheLine {
-            unordered_writes: Vec::new(),
-            ordered_writes: Vec::new(),
-            flushed_index: 0,
+    fn has_nt_stores(&self) -> bool {
+        matches!(self, DirtyCacheLine::NTStores { .. })
+    }
+
+    fn has_cached_stores(&self) -> bool {
+        matches!(self, DirtyCacheLine::CachedStores { .. })
+    }
+
+    /// Set all cached stores in this line as flushed.
+    fn flush_all(&mut self) {
+        match self {
+            DirtyCacheLine::CachedStores {
+                flushed_index,
+                stores,
+            } => *flushed_index = stores.len(),
+            _ => (),
         }
     }
 
-    fn flush_all(&mut self) {
-        self.flushed_index = self.ordered_writes.len();
+    /// Drain all flushed or NT stores from this line.
+    fn drain_flushed_stores(&mut self) -> std::vec::Drain<'_, MemoryWrite> {
+        match self {
+            DirtyCacheLine::CachedStores {
+                flushed_index,
+                stores,
+            } => {
+                let idx = *flushed_index;
+                *flushed_index = 0;
+                stores.drain(0..idx)
+            }
+            DirtyCacheLine::NTStores { stores } => stores.drain(..),
+        }
     }
 
-    fn drain_flushed_writes(&mut self) -> std::vec::Drain<'_, MemoryWrite> {
-        let idx = self.flushed_index;
-        self.flushed_index = 0;
-        self.ordered_writes.drain(0..idx)
+    /// Return an iterator over this line's stores.
+    fn iter_stores(&self) -> impl Iterator<Item = &MemoryWrite> {
+        match self {
+            DirtyCacheLine::NTStores { stores } => stores.iter(),
+            DirtyCacheLine::CachedStores { stores, .. } => stores.iter(),
+        }
+    }
+
+    /// Does this line have any stores?
+    fn is_empty(&self) -> bool {
+        match self {
+            DirtyCacheLine::NTStores { stores } => stores.is_empty(),
+            DirtyCacheLine::CachedStores { stores, .. } => stores.is_empty(),
+        }
     }
 
     /// Do any pending writes overlap with an access at the specified address and size?
     pub fn overlaps_access(&self, address: usize, size: usize) -> bool {
         let access_range = address..(address + size);
-        self.ordered_writes
-            .iter()
-            .chain(self.unordered_writes.iter())
+        self.iter_stores()
             .any(|w| !range_overlap(&w.address_range(), &access_range).is_empty())
     }
 }
@@ -182,14 +208,6 @@ impl X86PersistentMemory {
         for address_range in split_address_ranges {
             let line_number = address_range.start / CACHELINE_SIZE;
             let line_address = line_number * CACHELINE_SIZE;
-            // Macro to avoid holding a mutable borrow to `self`.
-            macro_rules! get_line {
-                () => {
-                    self.unpersisted_content
-                        .entry(line_number)
-                        .or_insert_with(DirtyCacheLine::new)
-                };
-            }
             self.write_counter += 1;
             let write = MemoryWrite {
                 address_start: address_range.start,
@@ -200,7 +218,11 @@ impl X86PersistentMemory {
             if non_temporal {
                 // NT-stores to a line present in the caches will cause an eviction.
                 // Convert previous cached writes to a fake NT store so that NT crash images have the correct contents.
-                if !get_line!().ordered_writes.is_empty() {
+                if self
+                    .unpersisted_content
+                    .get(&line_number)
+                    .map_or(false, |l| l.has_cached_stores())
+                {
                     self.warnings.push(Warning {
                         trace_id,
                         what: WarningType::NTStoreAfterCachedStore,
@@ -210,32 +232,58 @@ impl X86PersistentMemory {
                         value: self.read(line_address, CACHELINE_SIZE),
                         counter: self.write_counter,
                     };
-                    let line = get_line!();
-                    line.unordered_writes.push(fake_write);
-                    line.ordered_writes.clear();
-                    line.flushed_index = 0;
+                    self.unpersisted_content.insert(
+                        line_number,
+                        DirtyCacheLine::NTStores {
+                            stores: vec![fake_write],
+                        },
+                    );
                 }
-                get_line!().unordered_writes.push(write);
+                if let DirtyCacheLine::NTStores { stores } = self
+                    .unpersisted_content
+                    .entry(line_number)
+                    .or_insert(DirtyCacheLine::NTStores { stores: Vec::new() })
+                {
+                    stores.push(write);
+                } else {
+                    unreachable!()
+                }
                 self.pending_lines.insert(line_number);
             } else {
                 // Cached writes after NT stores force an ordering of the NT stores as well.
                 // Clear NT stores and insert them as flushed 8 byte ordered stores.
-                if !get_line!().unordered_writes.is_empty() {
+                if self
+                    .unpersisted_content
+                    .get(&line_number)
+                    .map_or(false, |l| l.has_nt_stores())
+                {
                     self.warnings.push(Warning {
                         trace_id,
                         what: WarningType::CachedStoreAfterNTStore,
                     });
                     let data = self.read(line_address, CACHELINE_SIZE);
-                    get_line!().unordered_writes.clear();
+                    self.unpersisted_content.remove(&line_number);
                     self.write(trace_id, line_address, &data, false);
-                    get_line!().flush_all();
+                    self.unpersisted_content
+                        .get_mut(&line_number)
+                        .unwrap() // line was inserted by write()
+                        .flush_all();
                 }
-                let line = get_line!();
-                line.ordered_writes.push(write.clone());
-                if self.options.cache_mode == CacheMode::Persistent {
-                    self.global_ordered_writes.push(write);
-                    line.flush_all();
-                    self.pending_lines.insert(line_number);
+                if let DirtyCacheLine::CachedStores {
+                    stores,
+                    flushed_index,
+                } = self.unpersisted_content.entry(line_number).or_insert(
+                    DirtyCacheLine::CachedStores {
+                        stores: Vec::new(),
+                        flushed_index: 0,
+                    },
+                ) {
+                    stores.push(write.clone());
+                    if self.options.cache_mode == CacheMode::Persistent {
+                        self.global_ordered_writes.push(write);
+                        *flushed_index = stores.len();
+                        self.pending_lines.insert(line_number);
+                    }
                 }
             }
         }
@@ -277,16 +325,10 @@ impl X86PersistentMemory {
 
     fn fence_line(&mut self, line_number: usize) {
         if let Some(line) = self.unpersisted_content.get_mut(&line_number) {
-            assert!(line.flushed_index > 0 || !line.unordered_writes.is_empty());
-            // Note: We order (weak) NT-stores after all cached stores here.
-            let mut unordered_writes = std::mem::take(&mut line.unordered_writes);
-            for write in line
-                .drain_flushed_writes()
-                .chain(unordered_writes.drain(..))
-            {
+            for write in line.drain_flushed_stores() {
                 write.apply_to(&mut self.image);
             }
-            if line.ordered_writes.is_empty() {
+            if line.is_empty() {
                 self.unpersisted_content.remove(&line_number);
             }
             self.pending_lines.remove(&line_number);
@@ -310,11 +352,7 @@ impl X86PersistentMemory {
         let mut content: Vec<u8> = self.image[range.clone()].into();
 
         if let Some(line) = self.unpersisted_content.get(&line_number) {
-            for write in line
-                .ordered_writes
-                .iter()
-                .chain(line.unordered_writes.iter())
-            {
+            for write in line.iter_stores() {
                 let overlap = range_overlap(&range, &write.address_range());
                 if !overlap.is_empty() {
                     content[(overlap.start - address)..(overlap.end - address)].copy_from_slice(
@@ -343,10 +381,7 @@ impl X86PersistentMemory {
         let mut lines: Vec<(&usize, &DirtyCacheLine)> = self.unpersisted_content.iter().collect();
         lines.sort_by_key(|(line_number, _)| *line_number);
         for (line_number, line) in lines {
-            println!(
-                "unpersisted line {}:\n  ordered: {:?}\n  unordered: {:?}",
-                *line_number, line.ordered_writes, line.unordered_writes
-            );
+            println!("unpersisted line {}:\n  {:?}", *line_number, line);
         }
     }
 
@@ -390,14 +425,7 @@ impl X86PersistentMemory {
         let unordered_lines: Vec<usize> = include_lines
             .iter()
             .copied()
-            .filter(|line| {
-                !self
-                    .unpersisted_content
-                    .get(line)
-                    .unwrap()
-                    .unordered_writes
-                    .is_empty()
-            })
+            .filter(|line| self.unpersisted_content[line].has_nt_stores())
             .collect();
         if include_lines.len() != unordered_lines.len() {
             self.warnings.push(Warning {
@@ -419,7 +447,7 @@ impl X86PersistentMemory {
             // Assume that there are no overlapping stores (performance!) and apply all writes to that line.
             for write in lines
                 .iter()
-                .flat_map(|l| self.unpersisted_content[l].unordered_writes.iter())
+                .flat_map(|l| self.unpersisted_content[l].iter_stores())
             {
                 write.apply_to(&mut image);
             }
@@ -470,7 +498,7 @@ impl X86PersistentMemory {
         let include_lines: Vec<usize> = include_lines
             .iter()
             .copied()
-            .filter(|line| !self.unpersisted_content[line].ordered_writes.is_empty())
+            .filter(|line| self.unpersisted_content[line].has_cached_stores())
             .collect();
         if include_lines.len() > self.options.max_subsets_log2 as usize {
             self.warnings.push(Warning {
@@ -485,7 +513,7 @@ impl X86PersistentMemory {
             // Collect all writes to these lines.
             let mut all_writes: Vec<&MemoryWrite> = lines
                 .iter()
-                .flat_map(|line| self.unpersisted_content[line].ordered_writes.iter())
+                .flat_map(|line| self.unpersisted_content[line].iter_stores())
                 .collect();
             all_writes.sort_by_key(|w| w.counter);
             // Find the index of the first unfenced write.
@@ -540,7 +568,7 @@ impl X86PersistentMemory {
                                 .copied()
                                 .filter(|line| {
                                     self.unpersisted_content[line]
-                                        .ordered_writes
+                                        .iter_stores()
                                         .last()
                                         .unwrap()
                                         .counter
