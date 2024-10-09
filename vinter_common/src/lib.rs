@@ -64,6 +64,17 @@ impl FPTBug {
     }
 }
 
+/// Does this image include NT stores?
+#[derive(PartialEq, PartialOrd, Eq, Ord, Debug, Clone, Serialize, Deserialize)]
+pub enum IncludeNT {
+    /// No NT stores included.
+    None,
+    /// Partial NT stores included, simulating eviction in arbitrary 8 byte chunks.
+    Partial,
+    /// All NT stores included.
+    Full,
+}
+
 #[derive(PartialEq, PartialOrd, Eq, Ord, Debug, Clone, Serialize, Deserialize)]
 pub enum CrashPersistenceType {
     /// We always create an image at a checkpoint, even if there are no writes.
@@ -79,6 +90,8 @@ pub enum CrashPersistenceType {
         /// Up to which ordered write to these cache lines did we persist?
         /// None for NT stores.
         write_limit: Option<usize>,
+        /// Does this image include NT stores?
+        include_nt: IncludeNT,
         /// Dirty lines are all lines that are not (fully) persisted in this image.
         dirty_lines: Vec<usize>,
     },

@@ -799,8 +799,8 @@ impl GenericCrashImageGenerator {
                         // Clone and write back rng to avoid double borrow.
                         let mut rng = self.rng.clone();
                         {
-                            let mut yield_image = |image: &MemoryImageMmap,
-                                                   persistence_type: CrashPersistenceType|
+                            let yield_image = |image: &MemoryImageMmap,
+                                               persistence_type: CrashPersistenceType|
                              -> Result<()> {
                                 let entry = image_entry!(image);
                                 entry.originating_crashes.push(CrashMetadata {
@@ -811,23 +811,12 @@ impl GenericCrashImageGenerator {
                                 heuristic_images.push(entry.hash);
                                 Ok(())
                             };
-                            mem.generate_unordered_store_crash_images(
+                            mem.generate_crash_images(
                                 fence_id,
-                                include_lines.clone(),
+                                include_lines,
                                 &mut rng,
-                                &mut yield_image,
+                                yield_image,
                             )?;
-                            match cache_mode {
-                                CacheMode::Volatile => mem.generate_ordered_store_crash_images(
-                                    fence_id,
-                                    include_lines,
-                                    &mut rng,
-                                    yield_image,
-                                ),
-                                CacheMode::Persistent => {
-                                    mem.generate_eadr_crash_images(include_lines, yield_image)
-                                }
-                            }?;
                         }
                         self.rng = rng;
                         if let HeuristicState::HeuristicApplied {

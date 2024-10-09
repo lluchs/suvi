@@ -4,105 +4,239 @@ use std::ops::Range;
 
 use anyhow::Result;
 use serde::Serialize;
-use vinter_common::CrashPersistenceType;
+use vinter_common::{CrashPersistenceType, IncludeNT};
 
 use crate::config::{CacheMode, CrashImageGeneratorOptions};
 use crate::set::{random_bitvec, random_subsets_limit};
 use crate::{MemoryImage, MemoryImageMmap};
 
-#[derive(Debug, Clone)]
-pub struct MemoryWrite {
-    pub address_start: usize,
-    pub value: Vec<u8>,
+trait Store {
+    /// Start address of this store.
+    fn address_start(&self) -> usize;
+
+    /// End address of this store.
+    fn address_end(&self) -> usize;
+
+    /// Range of addresses of this store.
+    fn address_range(&self) -> Range<usize> {
+        self.address_start()..self.address_end()
+    }
+
+    /// Apply this store to the memory image.
+    fn apply_to(&self, image: &mut [u8]);
+}
+
+/// Represents a single strongly-ordered cached store.
+#[derive(Clone, Debug)]
+struct CachedStore {
+    address: usize,
+    value: Box<[u8]>,
     /// Counter for sorting strongly-ordered cached writes.
     counter: u64,
 }
 
-impl MemoryWrite {
-    pub fn line(&self) -> usize {
-        self.address_start / CACHELINE_SIZE
+/// Represents coalesced NT stores.
+#[derive(Clone, Debug)]
+struct NTStores {
+    /// Line number of these stores (address / 64)
+    line_number: usize,
+    /// Written data
+    data: [u8; 64],
+    /// Bit vector with validity of each byte in data.
+    valid: u64,
+}
+
+/// An item in a sequence of stores to a single cache line.
+#[derive(Clone, Debug)]
+enum SeqStore {
+    /// A cached store that neighbors only other cached stores (or combined stores).
+    CachedStore(CachedStore),
+    /// NT Stores with no preceding cached stores.
+    NTStores(NTStores),
+    /// A cached store followed by NT stores.
+    /// The NT stores are implicitly ordered by the preceding cached store.
+    CachedThenNT(CachedStore, NTStores),
+}
+
+impl Store for CachedStore {
+    fn address_start(&self) -> usize {
+        self.address
     }
 
-    pub fn address_end(&self) -> usize {
-        self.address_start + self.value.len()
+    fn address_end(&self) -> usize {
+        self.address + self.value.len()
     }
 
-    pub fn address_range(&self) -> Range<usize> {
-        self.address_start..self.address_end()
-    }
-
-    /// Apply this write to the given image.
-    pub fn apply_to(&self, image: &mut impl MemoryImage) {
+    fn apply_to(&self, image: &mut [u8]) {
         image[self.address_range()].copy_from_slice(&self.value);
     }
 }
 
-#[derive(Clone, Debug)]
-pub enum DirtyCacheLine {
-    /// Weakly ordered non-temporal stores.
-    NTStores { stores: Vec<MemoryWrite> },
-    /// Strongly ordered writes to cache.
-    CachedStores {
-        stores: Vec<MemoryWrite>,
-        /// everything up until but excluding this index in `ordered_writes` has been marked for flushing
-        flushed_index: usize,
-    },
-}
-
-impl DirtyCacheLine {
-    fn has_nt_stores(&self) -> bool {
-        matches!(self, DirtyCacheLine::NTStores { .. })
-    }
-
-    fn has_cached_stores(&self) -> bool {
-        matches!(self, DirtyCacheLine::CachedStores { .. })
-    }
-
-    /// Set all cached stores in this line as flushed.
-    fn flush_all(&mut self) {
-        match self {
-            DirtyCacheLine::CachedStores {
-                flushed_index,
-                stores,
-            } => *flushed_index = stores.len(),
-            _ => (),
+impl NTStores {
+    fn new(line_number: usize) -> NTStores {
+        NTStores {
+            line_number,
+            data: [0; 64],
+            valid: 0,
         }
     }
 
-    /// Drain all flushed or NT stores from this line.
-    fn drain_flushed_stores(&mut self) -> std::vec::Drain<'_, MemoryWrite> {
-        match self {
-            DirtyCacheLine::CachedStores {
-                flushed_index,
-                stores,
-            } => {
-                let idx = *flushed_index;
-                *flushed_index = 0;
-                stores.drain(0..idx)
+    /// Write data to this cache line. Return true if any data was overwritten.
+    fn write(&mut self, offset: usize, data: &[u8]) -> bool {
+        let end = offset + data.len();
+        assert!(end <= CACHELINE_SIZE);
+        self.data[offset..end].copy_from_slice(data);
+
+        let mut overwrite = false;
+        for i in offset..end {
+            overwrite |= self.valid & (1u64 << i) != 0;
+            self.valid |= 1u64 << i;
+        }
+        overwrite
+    }
+}
+
+impl Store for NTStores {
+    fn address_start(&self) -> usize {
+        self.line_number * CACHELINE_SIZE
+    }
+
+    fn address_end(&self) -> usize {
+        self.address_start() + CACHELINE_SIZE
+    }
+
+    fn apply_to(&self, image: &mut [u8]) {
+        for (i, (image_byte, data_byte)) in image[self.address_range()]
+            .iter_mut()
+            .zip(self.data)
+            .enumerate()
+        {
+            if self.valid & (1u64 << i) != 0 {
+                *image_byte = data_byte;
             }
-            DirtyCacheLine::NTStores { stores } => stores.drain(..),
+        }
+    }
+}
+
+impl SeqStore {
+    /// Return the line number this store is in.
+    fn line_number(&self) -> usize {
+        match self {
+            SeqStore::CachedStore(c) => c.address_start() / CACHELINE_SIZE,
+            SeqStore::NTStores(n) => n.line_number,
+            SeqStore::CachedThenNT(_, n) => n.line_number,
+        }
+    }
+
+    /// Does this store have a non-temporal component?
+    fn is_nt(&self) -> bool {
+        match self {
+            SeqStore::CachedStore(..) => false,
+            _ => true,
+        }
+    }
+
+    /// Returns the counter for cached stores, or 0.
+    fn counter(&self) -> u64 {
+        match self {
+            SeqStore::CachedStore(c) => c.counter,
+            SeqStore::NTStores(_) => 0,
+            SeqStore::CachedThenNT(c, _) => c.counter,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DirtyCacheLine {
+    stores: Vec<SeqStore>,
+    /// everything up until but excluding this index in `stores` has been marked for flushing
+    flushed_index: usize,
+}
+
+macro_rules! seq_stores_iter_to_stores_iter {
+    ($store_type:ty, $wrap:expr, $iter:expr, $len:expr) => {{
+        use std::iter::once;
+        $iter.flat_map(|ss| match ss {
+            SeqStore::CachedStore(s) => {
+                Box::new(once($wrap(s))) as Box<dyn Iterator<Item = $store_type>>
+            }
+            SeqStore::NTStores(s) => {
+                Box::new(once($wrap(s))) as Box<dyn Iterator<Item = $store_type>>
+            }
+            SeqStore::CachedThenNT(c, n) => Box::new(once($wrap(c)).chain(once($wrap(n))))
+                as Box<dyn Iterator<Item = $store_type>>,
+        })
+    }};
+}
+
+impl DirtyCacheLine {
+    /// Set all cached stores in this line as flushed.
+    fn flush_all(&mut self) {
+        self.flushed_index = self.stores.len();
+    }
+
+    /// Drain all flushed or NT stores from this line.
+    fn drain_flushed_stores(&mut self) -> impl Iterator<Item = Box<dyn Store + '_>> {
+        let idx = self.flushed_index;
+        self.flushed_index = 0;
+        seq_stores_iter_to_stores_iter!(
+            Box<dyn Store>,
+            |s| Box::new(s) as Box<dyn Store>,
+            self.stores.drain(0..idx),
+            idx
+        )
+    }
+
+    /// Push NT stores to this cache line.
+    /// Precondition: there are no trailing NT stores.
+    fn push_nt(&mut self, n: NTStores) {
+        let ss = match self.stores.pop() {
+            None => SeqStore::NTStores(n),
+            Some(SeqStore::CachedStore(c)) => SeqStore::CachedThenNT(c, n),
+            // Other cases should fold into the previous trailing NT stores.
+            _ => unreachable!(),
+        };
+        self.stores.push(ss);
+    }
+
+    /// Push a cached store to this cache line.
+    fn push_cached(&mut self, c: CachedStore) {
+        self.stores.push(SeqStore::CachedStore(c));
+    }
+
+    /// Returns a mutable reference to a trailing NTStores, if there is one.
+    fn trailing_nt_mut(&mut self) -> Option<&mut NTStores> {
+        match self.stores.last_mut() {
+            Some(SeqStore::NTStores(n)) => Some(n),
+            Some(SeqStore::CachedThenNT(_, n)) => Some(n),
+            _ => None,
         }
     }
 
     /// Return an iterator over this line's stores.
-    fn iter_stores(&self) -> impl Iterator<Item = &MemoryWrite> {
-        match self {
-            DirtyCacheLine::NTStores { stores } => stores.iter(),
-            DirtyCacheLine::CachedStores { stores, .. } => stores.iter(),
-        }
+    fn iter_stores(&self) -> impl Iterator<Item = &dyn Store> {
+        seq_stores_iter_to_stores_iter!(
+            &dyn Store,
+            |s| s as &dyn Store,
+            self.stores.iter(),
+            self.stores.len()
+        )
     }
 
     /// Does this line have any stores?
     fn is_empty(&self) -> bool {
-        match self {
-            DirtyCacheLine::NTStores { stores } => stores.is_empty(),
-            DirtyCacheLine::CachedStores { stores, .. } => stores.is_empty(),
-        }
+        self.stores.is_empty()
+    }
+
+    /// Are there any NT stores to this line?
+    fn has_nt_stores(&self) -> bool {
+        self.stores.iter().any(|s| s.is_nt())
     }
 
     /// Do any pending writes overlap with an access at the specified address and size?
     pub fn overlaps_access(&self, address: usize, size: usize) -> bool {
         let access_range = address..(address + size);
+        // TODO: Not accurate for NT stores (range always 64 bytes)
         self.iter_stores()
             .any(|w| !range_overlap(&w.address_range(), &access_range).is_empty())
     }
@@ -149,8 +283,6 @@ pub struct X86PersistentMemory {
     fenced_until: u64,
     /// maps line number (== address / CACHELINE_SIZE) to dirty cache line
     pub dirty_lines: HashMap<usize, DirtyCacheLine>,
-    /// eADR simulation: strongly ordered cached writes
-    pub global_ordered_writes: Vec<MemoryWrite>,
     pub warnings: Vec<Warning>,
 }
 
@@ -162,7 +294,6 @@ impl X86PersistentMemory {
             write_counter: 0,
             fenced_until: 0,
             dirty_lines: HashMap::new(),
-            global_ordered_writes: Vec::new(),
             warnings: Vec::new(),
         })
     }
@@ -175,7 +306,6 @@ impl X86PersistentMemory {
             write_counter: self.write_counter,
             fenced_until: self.fenced_until,
             dirty_lines: self.dirty_lines.clone(),
-            global_ordered_writes: self.global_ordered_writes.clone(),
             warnings: self.warnings.clone(),
         })
     }
@@ -189,6 +319,7 @@ impl X86PersistentMemory {
     }
 
     pub fn write(&mut self, trace_id: usize, address: usize, value: &[u8], non_temporal: bool) {
+        let _ = trace_id;
         let address_stop = address + value.len();
         let split_address_ranges = {
             let start = address - address % 8;
@@ -204,83 +335,29 @@ impl X86PersistentMemory {
 
         for address_range in split_address_ranges {
             let line_number = address_range.start / CACHELINE_SIZE;
-            let line_address = line_number * CACHELINE_SIZE;
-            self.write_counter += 1;
-            let write = MemoryWrite {
-                address_start: address_range.start,
-                value: value[(address_range.start - address)..(address_range.end - address)].into(),
-                counter: self.write_counter,
-            };
-
+            let split_value =
+                &value[(address_range.start - address)..(address_range.end - address)];
             if non_temporal {
-                // NT-stores to a line present in the caches will cause an eviction.
-                // Convert previous cached writes to a fake NT store so that NT crash images have the correct contents.
-                if self
-                    .dirty_lines
-                    .get(&line_number)
-                    .map_or(false, |l| l.has_cached_stores())
-                {
-                    self.warnings.push(Warning {
-                        trace_id,
-                        what: WarningType::NTStoreAfterCachedStore,
-                    });
-                    let fake_write = MemoryWrite {
-                        address_start: line_address,
-                        value: self.read(line_address, CACHELINE_SIZE),
-                        counter: self.write_counter,
-                    };
-                    self.dirty_lines.insert(
-                        line_number,
-                        DirtyCacheLine::NTStores {
-                            stores: vec![fake_write],
-                        },
-                    );
-                }
-                if let DirtyCacheLine::NTStores { stores } = self
-                    .dirty_lines
-                    .entry(line_number)
-                    .or_insert(DirtyCacheLine::NTStores { stores: Vec::new() })
-                {
-                    stores.push(write);
+                let line = self.dirty_lines.entry(line_number).or_default();
+                if let Some(n) = line.trailing_nt_mut() {
+                    // TODO: Warning for overlapping NT writes
+                    n.write(address_range.start % CACHELINE_SIZE, value);
                 } else {
-                    unreachable!()
+                    let mut n = NTStores::new(line_number);
+                    n.write(address_range.start % CACHELINE_SIZE, value);
+                    line.push_nt(n);
                 }
+                line.flushed_index = line.stores.len();
             } else {
-                // Cached writes after NT stores force an ordering of the NT stores as well.
-                // Clear NT stores and insert them as flushed 8 byte ordered stores.
-                if self
-                    .dirty_lines
-                    .get(&line_number)
-                    .map_or(false, |l| l.has_nt_stores())
-                {
-                    self.warnings.push(Warning {
-                        trace_id,
-                        what: WarningType::CachedStoreAfterNTStore,
-                    });
-                    let data = self.read(line_address, CACHELINE_SIZE);
-                    self.dirty_lines.remove(&line_number);
-                    self.write(trace_id, line_address, &data, false);
-                    self.dirty_lines
-                        .get_mut(&line_number)
-                        .unwrap() // line was inserted by write()
-                        .flush_all();
-                }
-                if let DirtyCacheLine::CachedStores {
-                    stores,
-                    flushed_index,
-                } = self
-                    .dirty_lines
-                    .entry(line_number)
-                    .or_insert(DirtyCacheLine::CachedStores {
-                        stores: Vec::new(),
-                        flushed_index: 0,
-                    })
-                {
-                    stores.push(write.clone());
-                    if self.options.cache_mode == CacheMode::Persistent {
-                        self.global_ordered_writes.push(write);
-                        *flushed_index = stores.len();
-                    }
+                self.write_counter += 1;
+                let line = self.dirty_lines.entry(line_number).or_default();
+                line.push_cached(CachedStore {
+                    address: address_range.start,
+                    value: split_value.into(),
+                    counter: self.write_counter,
+                });
+                if self.options.cache_mode == CacheMode::Persistent {
+                    line.flushed_index = line.stores.len();
                 }
             }
         }
@@ -316,39 +393,8 @@ impl X86PersistentMemory {
                 what: WarningType::FenceWithoutPendingLines,
             });
         }
-        // We keep track of ordered lines at cache line level as well, so we can just clear here.
-        self.global_ordered_writes.clear();
         // All remaining unflushed ordered writes are still guaranteed to be completed now.
         self.fenced_until = self.write_counter;
-    }
-
-    /// Read bytes within a single cache line.
-    pub fn read(&self, address: usize, size: usize) -> Vec<u8> {
-        let line_number = address / CACHELINE_SIZE;
-        assert!(
-            address + size <= self.image.len(),
-            "read is within the image"
-        );
-        assert!(
-            (address + size - 1) / CACHELINE_SIZE == line_number,
-            "read does not cross cache lines"
-        );
-        let range = address..(address + size);
-        let mut content: Vec<u8> = self.image[range.clone()].into();
-
-        if let Some(line) = self.dirty_lines.get(&line_number) {
-            for write in line.iter_stores() {
-                let overlap = range_overlap(&range, &write.address_range());
-                if !overlap.is_empty() {
-                    content[(overlap.start - address)..(overlap.end - address)].copy_from_slice(
-                        &write.value[(overlap.start - write.address_start)
-                            ..(overlap.end - write.address_start)],
-                    );
-                }
-            }
-        }
-
-        content
     }
 
     pub fn persist_unpersisted(&mut self) {
@@ -358,7 +404,6 @@ impl X86PersistentMemory {
         }
         self.fence(0);
         assert!(self.dirty_lines.is_empty());
-        assert!(self.global_ordered_writes.is_empty());
     }
 
     pub fn print_unpersisted(&self) {
@@ -370,193 +415,147 @@ impl X86PersistentMemory {
     }
 
     /// Generate crash images that can occur on an eADR system (persistent caches).
-    pub fn generate_eadr_crash_images(
-        &self,
-        include_lines: HashSet<usize>,
-        mut yield_image: impl FnMut(&MemoryImageMmap, CrashPersistenceType) -> Result<()>,
-    ) -> Result<()> {
-        // Generate a crash image for each write in sequence if it is read by the recovery.
-        let mut image = self.image.try_clone()?;
-        for (i, write) in self.global_ordered_writes.iter().enumerate() {
-            write.apply_to(&mut image);
-            if include_lines.contains(&(write.address_start / CACHELINE_SIZE)) {
-                let crash_persistence_type = CrashPersistenceType::StrictSubsetPersisted {
-                    strict_subset_lines: None,
-                    write_limit: Some(i + 1),
-                    // Dirty lines are all lines touched by later writes.
-                    dirty_lines: (&self.global_ordered_writes[(i + 1)..])
-                        .iter()
-                        .map(|w| w.line())
-                        .collect::<HashSet<_>>()
-                        .drain()
-                        .collect(),
-                };
-                yield_image(&image, crash_persistence_type)?;
-            }
-        }
-        Ok(())
-    }
+    // pub fn generate_eadr_crash_images(
+    //     &self,
+    //     include_lines: HashSet<usize>,
+    //     mut yield_image: impl FnMut(&MemoryImageMmap, CrashPersistenceType) -> Result<()>,
+    // ) -> Result<()> {
+    //     // Find pending NT stores.
+    //     let nt_lines: HashSet<usize> = include_lines
+    //         .iter()
+    //         .copied()
+    //         .filter(|line| self.dirty_lines[line].has_nt_stores())
+    //         .collect();
+    //     // Generate a crash image for each write in sequence if it is read by the recovery.
+    //     let mut image = self.image.try_clone()?;
+    //     for (i, write) in self.global_ordered_writes.iter().enumerate() {
+    //         write.apply_to(&mut image);
+    //         if include_lines.contains(&(write.address_start / CACHELINE_SIZE)) {
+    //             let crash_persistence_type = CrashPersistenceType::StrictSubsetPersisted {
+    //                 strict_subset_lines: None,
+    //                 write_limit: Some(i + 1),
+    //                 // Dirty lines are all lines touched by later writes, plus those with NT stores.
+    //                 dirty_lines: (&self.global_ordered_writes[(i + 1)..])
+    //                     .iter()
+    //                     .map(|w| w.line())
+    //                     .collect::<HashSet<_>>()
+    //                     .union(&nt_lines)
+    //                     .copied()
+    //                     .collect(),
+    //             };
+    //             yield_image(&image, crash_persistence_type)?;
+    //         }
+    //     }
+    //     Ok(())
+    // }
 
-    /// Generate crash images for weakly-ordered NT stores.
-    pub fn generate_unordered_store_crash_images(
-        &mut self,
-        trace_id: usize,
-        include_lines: HashSet<usize>,
-        rng: &mut fastrand::Rng,
-        mut yield_image: impl FnMut(&MemoryImageMmap, CrashPersistenceType) -> Result<()>,
-    ) -> Result<()> {
-        // Filter out lines that do not contain unordered stores.
-        let unordered_lines: Vec<usize> = include_lines
-            .iter()
-            .copied()
-            .filter(|line| self.dirty_lines[line].has_nt_stores())
-            .collect();
-        if include_lines.len() != unordered_lines.len() {
-            self.warnings.push(Warning {
-                trace_id,
-                what: WarningType::MixedStores,
-            });
-        }
-        if unordered_lines.len() > self.options.max_subsets_log2 as usize {
-            self.warnings.push(Warning {
-                trace_id,
-                what: WarningType::NTLineCombinationCutoffReached,
-            });
-        }
-        // Select random subsets of lines with NT stores.
-        let random_subsets =
-            random_subsets_limit(rng, self.options.max_subsets_log2, &unordered_lines);
-        for lines in random_subsets {
-            let mut image = self.image.try_clone()?;
-            // Assume that there are no overlapping stores (performance!) and apply all writes to that line.
-            for write in lines.iter().flat_map(|l| self.dirty_lines[l].iter_stores()) {
-                write.apply_to(&mut image);
-            }
-            let mut dirty_lines: HashSet<usize> = self
-                .dirty_lines
-                .keys()
-                .copied()
-                .collect::<HashSet<_>>()
-                .difference(&lines.iter().copied().collect())
-                .copied()
-                .collect();
-            let crash_persistence_type = CrashPersistenceType::StrictSubsetPersisted {
-                strict_subset_lines: Some(lines.clone()),
-                write_limit: None,
-                dirty_lines: dirty_lines.iter().copied().collect(),
-            };
-            yield_image(&image, crash_persistence_type)?;
-
-            // Now mutate the image by removing random parts of the write, simulating 8 byte WC chunks.
-            let mutate_bitvec = random_bitvec(rng, lines.len() * WC_CHUNK_SIZE);
-            for idx in mutate_bitvec.iter_ones() {
-                let line_idx = idx / WC_CHUNK_SIZE;
-                let chunk_idx = idx % WC_CHUNK_SIZE;
-                let chunk_addr = line_idx * CACHELINE_SIZE + chunk_idx * WC_CHUNK_SIZE;
-                let mem_range = chunk_addr..(chunk_addr + WC_CHUNK_SIZE);
-                image[mem_range.clone()].copy_from_slice(&self.image[mem_range]);
-                dirty_lines.insert(line_idx);
-            }
-            let crash_persistence_type = CrashPersistenceType::StrictSubsetPersisted {
-                strict_subset_lines: Some(lines.clone()),
-                write_limit: None,
-                dirty_lines: dirty_lines.iter().copied().collect(),
-            };
-            yield_image(&image, crash_persistence_type)?;
-        }
-        Ok(())
-    }
-
+    // TODO: support eADR
     /// Generate crash images for strongly-ordered cached stores without eADR.
-    pub fn generate_ordered_store_crash_images(
+    pub fn generate_crash_images(
         &mut self,
         trace_id: usize,
         include_lines: HashSet<usize>,
         rng: &mut fastrand::Rng,
         mut yield_image: impl FnMut(&MemoryImageMmap, CrashPersistenceType) -> Result<()>,
     ) -> Result<()> {
-        // Filter out lines that do not contain ordered stores.
-        let include_lines: Vec<usize> = include_lines
-            .iter()
-            .copied()
-            .filter(|line| self.dirty_lines[line].has_cached_stores())
-            .collect();
         if include_lines.len() > self.options.max_subsets_log2 as usize {
             self.warnings.push(Warning {
                 trace_id,
                 what: WarningType::LineCombinationCutoffReached,
             });
         }
-        // Select random subsets of lines with ordered stores.
+        let include_lines_vec: Vec<usize> = include_lines.iter().copied().collect();
         let random_subsets =
-            random_subsets_limit(rng, self.options.max_subsets_log2, &include_lines);
+            random_subsets_limit(rng, self.options.max_subsets_log2, &include_lines_vec);
         for lines in random_subsets {
-            // Collect all writes to these lines.
-            let mut all_writes: Vec<&MemoryWrite> = lines
+            // Collect all cached writes to these lines, keeping track of the last store of each line.
+            let mut stores: Vec<(&SeqStore, bool)> = lines
                 .iter()
-                .flat_map(|line| self.dirty_lines[line].iter_stores())
+                .flat_map(|line_idx| {
+                    let line = &self.dirty_lines[line_idx];
+                    let len = line.stores.len();
+                    line.stores
+                        .iter()
+                        .enumerate()
+                        .map(move |(i, store)| (store, i == len - 1))
+                })
                 .collect();
-            all_writes.sort_by_key(|w| w.counter);
-            // Find the index of the first unfenced write.
-            let unfenced_idx = all_writes
-                .iter()
-                .position(|w| w.counter > self.fenced_until)
-                .unwrap_or(all_writes.len());
+            stores.sort_by_key(|(s, _)| s.counter());
 
-            if all_writes.len().saturating_sub(unfenced_idx + 1)
-                > self.options.max_partial_write_count as usize
-            {
-                let warning = Warning {
-                    trace_id,
-                    what: WarningType::PartialOrderedWriteCutoffReached,
-                };
-                if self.warnings.last() != Some(&warning) {
-                    self.warnings.push(warning);
-                }
-            }
+            // Collect trailing NT stores while walking through the stores.
+            let mut trailing_nt_stores: HashMap<usize, (&NTStores, bool)> = HashMap::new();
 
-            // For this sequence of writes to the selected lines, select N cutoffs and yield images with these writes.
-            for write_limit in rng
-                .choose_multiple(
-                    std::cmp::max(unfenced_idx as usize, 1)..(all_writes.len()),
-                    self.options.max_partial_write_count as usize,
-                )
-                .iter()
-                .copied()
-                .chain(std::iter::once(all_writes.len()))
-            {
-                let mut image = self.image.try_clone()?;
-                for write in &all_writes[0..write_limit] {
-                    write.apply_to(&mut image);
+            let mut dirty_lines: HashSet<usize> = self.dirty_lines.keys().copied().collect();
+
+            let mut image = self.image.try_clone()?;
+            for (i, &(store, last)) in stores.iter().enumerate() {
+                match store {
+                    SeqStore::CachedStore(c) => {
+                        if let Some((n, _)) = trailing_nt_stores.remove(&store.line_number()) {
+                            n.apply_to(&mut image);
+                        }
+                        c.apply_to(&mut image);
+                        if last {
+                            dirty_lines.remove(&store.line_number());
+                        }
+                    }
+                    SeqStore::NTStores(n) => {
+                        trailing_nt_stores.insert(n.line_number, (n, last));
+                    }
+                    SeqStore::CachedThenNT(c, n) => {
+                        c.apply_to(&mut image);
+                        trailing_nt_stores.insert(n.line_number, (n, last));
+                    }
                 }
-                let crash_persistence_type = CrashPersistenceType::StrictSubsetPersisted {
-                    strict_subset_lines: Some(lines.clone()),
-                    write_limit: Some(write_limit),
-                    // Dirty lines are all lines that are not (fully) persisted in this image.
-                    // First, all lines that are not in `lines` at all.
-                    dirty_lines: self
-                        .dirty_lines
-                        .keys()
-                        .copied()
-                        .collect::<HashSet<_>>()
-                        .difference(&lines.iter().copied().collect())
-                        .copied()
-                        .collect::<HashSet<_>>()
-                        // Then, all lines that are partially included (i.e., not with all writes).
-                        .union(
-                            &lines
-                                .iter()
-                                .copied()
-                                .filter(|line| {
-                                    self.dirty_lines[line].iter_stores().last().unwrap().counter
-                                        > all_writes[write_limit - 1].counter
-                                })
-                                .collect(),
-                        )
-                        .copied()
-                        .collect(),
-                };
-                yield_image(&image, crash_persistence_type)?;
+                // Generate image with unfenced cached stores if there were any.
+                if store.counter() > self.fenced_until {
+                    let crash_persistence_type = CrashPersistenceType::StrictSubsetPersisted {
+                        strict_subset_lines: Some(lines.clone()),
+                        write_limit: Some(i),
+                        include_nt: IncludeNT::None,
+                        dirty_lines: dirty_lines.iter().copied().collect(),
+                    };
+                    yield_image(&image, crash_persistence_type)?;
+                }
+                // Generate additional images with NT stores if there were any, and there were cached stores or we have seen all NT stores.
+                if !trailing_nt_stores.is_empty()
+                    && (store.counter() > self.fenced_until || i == stores.len() - 1)
+                {
+                    let mut nt_image = image.try_clone()?;
+                    let mut nt_dirty_lines = dirty_lines.clone();
+                    for (_, &(n, last)) in &trailing_nt_stores {
+                        n.apply_to(&mut nt_image);
+                        if last {
+                            nt_dirty_lines.remove(&n.line_number);
+                        }
+                    }
+                    let crash_persistence_type = CrashPersistenceType::StrictSubsetPersisted {
+                        strict_subset_lines: Some(lines.clone()),
+                        write_limit: Some(i),
+                        include_nt: IncludeNT::Full,
+                        dirty_lines: nt_dirty_lines.iter().copied().collect(),
+                    };
+                    yield_image(&nt_image, crash_persistence_type)?;
+
+                    // Now mutate the image by removing random parts of the write, simulating 8 byte WC chunks.
+                    let mutate_bitvec =
+                        random_bitvec(rng, trailing_nt_stores.len() * WC_CHUNK_SIZE);
+                    for idx in mutate_bitvec.iter_ones() {
+                        let line_idx = idx / WC_CHUNK_SIZE;
+                        let chunk_idx = idx % WC_CHUNK_SIZE;
+                        let chunk_addr = line_idx * CACHELINE_SIZE + chunk_idx * WC_CHUNK_SIZE;
+                        let mem_range = chunk_addr..(chunk_addr + WC_CHUNK_SIZE);
+                        nt_image[mem_range.clone()].copy_from_slice(&image[mem_range]);
+                        nt_dirty_lines.insert(line_idx);
+                    }
+                    let crash_persistence_type = CrashPersistenceType::StrictSubsetPersisted {
+                        strict_subset_lines: Some(lines.clone()),
+                        write_limit: Some(i),
+                        include_nt: IncludeNT::Partial,
+                        dirty_lines: nt_dirty_lines.iter().copied().collect(),
+                    };
+                    yield_image(&nt_image, crash_persistence_type)?;
+                }
             }
         }
         Ok(())
