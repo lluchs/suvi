@@ -22,6 +22,11 @@ trait Store {
         self.address_start()..self.address_end()
     }
 
+    /// Line number of this store.
+    fn line_number(&self) -> usize {
+        self.address_start() / CACHELINE_SIZE
+    }
+
     /// Apply this store to the memory image.
     fn apply_to(&self, image: &mut [u8]);
 }
@@ -467,98 +472,247 @@ impl X86PersistentMemory {
         let include_lines_vec: Vec<usize> = include_lines.iter().copied().collect();
         let random_subsets =
             random_subsets_limit(rng, self.options.max_subsets_log2, &include_lines_vec);
-        for lines in random_subsets {
-            // Collect all cached writes to these lines, keeping track of the last store of each line.
-            let mut stores: Vec<(&SeqStore, bool)> = lines
+        let mut subset_gen = SubsetGen::new(
+            random_subsets
                 .iter()
-                .flat_map(|line_idx| {
-                    let line = &self.dirty_lines[line_idx];
-                    let len = line.stores.len();
-                    line.stores
-                        .iter()
-                        .enumerate()
-                        .map(move |(i, store)| (store, i == len - 1))
-                })
-                .collect();
-            stores.sort_by_key(|(s, _)| s.counter());
+                .map(|v| v.iter().copied().collect())
+                .collect(),
+            self.image.try_clone()?,
+            self.dirty_lines.keys().copied().collect(),
+        );
+        // Collect all cached writes to these lines, keeping track of the last store of each line.
+        let mut stores: Vec<(&SeqStore, bool)> = include_lines
+            .iter()
+            .flat_map(|line_idx| {
+                let line = &self.dirty_lines[line_idx];
+                let len = line.stores.len();
+                line.stores
+                    .iter()
+                    .enumerate()
+                    .map(move |(i, store)| (store, i == len - 1))
+            })
+            .collect();
+        stores.sort_by_key(|(s, _)| s.counter());
 
-            // Collect trailing NT stores while walking through the stores.
-            let mut trailing_nt_stores: HashMap<usize, (&NTStores, bool)> = HashMap::new();
-
-            let mut dirty_lines: HashSet<usize> = self.dirty_lines.keys().copied().collect();
-
-            let mut image = self.image.try_clone()?;
-            for (i, &(store, last)) in stores.iter().enumerate() {
-                match store {
-                    SeqStore::CachedStore(c) => {
-                        if let Some((n, _)) = trailing_nt_stores.remove(&store.line_number()) {
-                            n.apply_to(&mut image);
-                        }
-                        c.apply_to(&mut image);
-                        if last {
-                            dirty_lines.remove(&store.line_number());
-                        }
+        // Collect trailing NT stores while walking through the stores.
+        let mut trailing_nt_stores: HashMap<usize, (&NTStores, bool)> = HashMap::new();
+        for (i, &(store, last)) in stores.iter().enumerate() {
+            match store {
+                SeqStore::CachedStore(c) => {
+                    if let Some((n, _)) = trailing_nt_stores.remove(&store.line_number()) {
+                        subset_gen.apply_store(n, false)?;
                     }
-                    SeqStore::NTStores(n) => {
-                        trailing_nt_stores.insert(n.line_number, (n, last));
-                    }
-                    SeqStore::CachedThenNT(c, n) => {
-                        c.apply_to(&mut image);
-                        trailing_nt_stores.insert(n.line_number, (n, last));
-                    }
+                    subset_gen.apply_store(c, last)?;
                 }
-                // Generate image with unfenced cached stores if there were any.
-                if store.counter() > self.fenced_until {
-                    let crash_persistence_type = CrashPersistenceType::StrictSubsetPersisted {
-                        strict_subset_lines: Some(lines.clone()),
-                        write_limit: Some(i),
-                        include_nt: IncludeNT::None,
-                        dirty_lines: dirty_lines.iter().copied().collect(),
-                    };
-                    yield_image(&image, crash_persistence_type)?;
+                SeqStore::NTStores(n) => {
+                    trailing_nt_stores.insert(n.line_number, (n, last));
                 }
-                // Generate additional images with NT stores if there were any, and there were cached stores or we have seen all NT stores.
-                if !trailing_nt_stores.is_empty()
-                    && (store.counter() > self.fenced_until || i == stores.len() - 1)
-                {
-                    let mut nt_image = image.try_clone()?;
-                    let mut nt_dirty_lines = dirty_lines.clone();
-                    for (_, &(n, last)) in &trailing_nt_stores {
-                        n.apply_to(&mut nt_image);
-                        if last {
-                            nt_dirty_lines.remove(&n.line_number);
-                        }
-                    }
-                    let crash_persistence_type = CrashPersistenceType::StrictSubsetPersisted {
-                        strict_subset_lines: Some(lines.clone()),
-                        write_limit: Some(i),
-                        include_nt: IncludeNT::Full,
-                        dirty_lines: nt_dirty_lines.iter().copied().collect(),
-                    };
-                    yield_image(&nt_image, crash_persistence_type)?;
+                SeqStore::CachedThenNT(c, n) => {
+                    subset_gen.apply_store(c, false)?;
+                    trailing_nt_stores.insert(n.line_number, (n, last));
+                }
+            }
+            // Generate image with unfenced cached stores if there were any.
+            if store.counter() > self.fenced_until {
+                subset_gen.yield_images(Some(i), IncludeNT::None, &mut yield_image)?;
+            }
+            // Generate additional images with NT stores if there were any, and there were cached stores or we have seen all NT stores.
+            if !trailing_nt_stores.is_empty()
+                && (store.counter() > self.fenced_until || i == stores.len() - 1)
+            {
+                let mut nt_subset_gen = subset_gen.lazy_clone();
+                for (_, &(n, last)) in &trailing_nt_stores {
+                    nt_subset_gen.apply_store(n, last)?;
+                }
+                nt_subset_gen.yield_images(Some(i), IncludeNT::Full, &mut yield_image)?;
 
-                    // Now mutate the image by removing random parts of the write, simulating 8 byte WC chunks.
-                    let mutate_bitvec =
-                        random_bitvec(rng, trailing_nt_stores.len() * WC_CHUNK_SIZE);
-                    for idx in mutate_bitvec.iter_ones() {
-                        let line_idx = idx / WC_CHUNK_SIZE;
-                        let chunk_idx = idx % WC_CHUNK_SIZE;
-                        let chunk_addr = line_idx * CACHELINE_SIZE + chunk_idx * WC_CHUNK_SIZE;
-                        let mem_range = chunk_addr..(chunk_addr + WC_CHUNK_SIZE);
-                        nt_image[mem_range.clone()].copy_from_slice(&image[mem_range]);
-                        nt_dirty_lines.insert(line_idx);
-                    }
-                    let crash_persistence_type = CrashPersistenceType::StrictSubsetPersisted {
-                        strict_subset_lines: Some(lines.clone()),
-                        write_limit: Some(i),
-                        include_nt: IncludeNT::Partial,
-                        dirty_lines: nt_dirty_lines.iter().copied().collect(),
-                    };
-                    yield_image(&nt_image, crash_persistence_type)?;
-                }
+                // TODO
+                // Now mutate the image by removing random parts of the write, simulating 8 byte WC chunks.
+                // let mutate_bitvec = random_bitvec(rng, trailing_nt_stores.len() * WC_CHUNK_SIZE);
+                // for idx in mutate_bitvec.iter_ones() {
+                //     let line_idx = idx / WC_CHUNK_SIZE;
+                //     let chunk_idx = idx % WC_CHUNK_SIZE;
+                //     let chunk_addr = line_idx * CACHELINE_SIZE + chunk_idx * WC_CHUNK_SIZE;
+                //     let mem_range = chunk_addr..(chunk_addr + WC_CHUNK_SIZE);
+                //     nt_image[mem_range.clone()].copy_from_slice(&image[mem_range]);
+                //     nt_dirty_lines.insert(line_idx);
+                // }
+                // nt_subset_gen.yield_images(Some(i), IncludeNT::Partial, yield_image);
             }
         }
         Ok(())
+    }
+}
+
+struct SubsetGenItem {
+    /// Which sets of lines does this item track?
+    lines: Vec<HashSet<usize>>,
+    image: MemoryImageMmap,
+    /// Which lines are dirty in the image?
+    dirty_lines: HashSet<usize>,
+    /// Was this image modified since the last yield?
+    dirty: bool,
+}
+
+struct SubsetGen {
+    groups: Vec<SubsetGenItem>,
+}
+
+struct SubsetGenClone<'a> {
+    orig: &'a SubsetGen,
+    modified: SubsetGen,
+    /// Which lines were modified?
+    modified_lines: HashSet<usize>,
+    /// Which groups (by index) did we clone?
+    cloned_idx: HashSet<usize>,
+}
+
+impl SubsetGenItem {
+    /// Split this item into the subset the given line applies to, and the subset it does not apply to.
+    fn partition(
+        self,
+        line_number: usize,
+    ) -> Result<(Option<SubsetGenItem>, Option<SubsetGenItem>)> {
+        let (lines_incl, lines_excl): (Vec<_>, Vec<_>) = self
+            .lines
+            .into_iter()
+            .partition(|set| set.contains(&line_number));
+        let (image_incl, image_excl) = match (lines_incl.is_empty(), lines_excl.is_empty()) {
+            (false, false) => (Some(self.image.try_clone()?), Some(self.image)),
+            (false, true) => (Some(self.image), None),
+            (true, false) => (None, Some(self.image)),
+            (true, true) => unreachable!(),
+        };
+        Ok((
+            image_incl.map(|image| SubsetGenItem {
+                lines: lines_incl,
+                image,
+                dirty_lines: self.dirty_lines.clone(),
+                dirty: self.dirty,
+            }),
+            image_excl.map(|image| SubsetGenItem {
+                lines: lines_excl,
+                image,
+                dirty_lines: self.dirty_lines,
+                dirty: self.dirty,
+            }),
+        ))
+    }
+
+    fn try_clone(&self) -> Result<SubsetGenItem> {
+        Ok(SubsetGenItem {
+            lines: self.lines.clone(),
+            image: self.image.try_clone()?,
+            dirty_lines: self.dirty_lines.clone(),
+            dirty: self.dirty,
+        })
+    }
+}
+
+impl SubsetGen {
+    fn new(
+        subset_lines: Vec<HashSet<usize>>,
+        image: MemoryImageMmap,
+        dirty_lines: HashSet<usize>,
+    ) -> SubsetGen {
+        SubsetGen {
+            groups: vec![SubsetGenItem {
+                lines: subset_lines,
+                image,
+                dirty_lines,
+                dirty: false,
+            }],
+        }
+    }
+
+    fn new_empty() -> SubsetGen {
+        SubsetGen { groups: Vec::new() }
+    }
+
+    /// Apply a store to all groups that include its line.
+    fn apply_store(&mut self, store: &dyn Store, last: bool) -> Result<()> {
+        let line_number = store.line_number();
+        let mut new_groups = Vec::with_capacity(self.groups.len() * 2);
+        for group in self.groups.drain(..) {
+            let (group_incl, group_excl) = group.partition(line_number)?;
+            if let Some(mut g) = group_incl {
+                store.apply_to(&mut g.image);
+                if last {
+                    g.dirty_lines.remove(&line_number);
+                }
+                g.dirty = true;
+                new_groups.push(g);
+            }
+            if let Some(g) = group_excl {
+                new_groups.push(g);
+            }
+        }
+        self.groups = new_groups;
+        Ok(())
+    }
+
+    fn yield_images(
+        &mut self,
+        write_limit: Option<usize>,
+        include_nt: IncludeNT,
+        mut yield_image: impl FnMut(&MemoryImageMmap, CrashPersistenceType) -> Result<()>,
+    ) -> Result<()> {
+        for group in self.groups.iter_mut().filter(|g| g.dirty) {
+            group.dirty = false;
+            for lines in &group.lines {
+                yield_image(
+                    &group.image,
+                    CrashPersistenceType::StrictSubsetPersisted {
+                        strict_subset_lines: Some(lines.iter().copied().collect()),
+                        write_limit,
+                        include_nt,
+                        dirty_lines: group.dirty_lines.iter().copied().collect(),
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Perform a lazy clone that does CoW.
+    fn lazy_clone(&self) -> SubsetGenClone<'_> {
+        SubsetGenClone {
+            orig: self,
+            modified: SubsetGen::new_empty(),
+            modified_lines: HashSet::new(),
+            cloned_idx: HashSet::new(),
+        }
+    }
+}
+
+impl<'a> SubsetGenClone<'a> {
+    /// Apply a store to all groups that include its line.
+    fn apply_store(&mut self, store: &dyn Store, last: bool) -> Result<()> {
+        let line_number = store.line_number();
+        // Did we already clone groups with this line?
+        if !self.modified_lines.contains(&line_number) {
+            for (i, group) in self.orig.groups.iter().enumerate() {
+                if !self.cloned_idx.contains(&i)
+                    && group.lines.iter().any(|l| l.contains(&line_number))
+                {
+                    self.modified.groups.push(group.try_clone()?);
+                    self.cloned_idx.insert(i);
+                }
+            }
+            self.modified_lines.insert(line_number);
+        }
+        self.modified.apply_store(store, last)?;
+        Ok(())
+    }
+
+    fn yield_images(
+        &mut self,
+        write_limit: Option<usize>,
+        include_nt: IncludeNT,
+        mut yield_image: impl FnMut(&MemoryImageMmap, CrashPersistenceType) -> Result<()>,
+    ) -> Result<()> {
+        self.modified
+            .yield_images(write_limit, include_nt, &mut yield_image)
     }
 }
 

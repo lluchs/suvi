@@ -65,7 +65,7 @@ impl FPTBug {
 }
 
 /// Does this image include NT stores?
-#[derive(PartialEq, PartialOrd, Eq, Ord, Debug, Clone, Serialize, Deserialize)]
+#[derive(PartialEq, PartialOrd, Eq, Ord, Debug, Clone, Copy, Serialize, Deserialize)]
 pub enum IncludeNT {
     /// No NT stores included.
     None,
