@@ -3,12 +3,12 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use anyhow::Result;
+use memory_image::{MemoryImage, MemoryImageMmap};
 use serde::Serialize;
 use vinter_common::{CrashPersistenceType, IncludeNT};
 
 use crate::config::{CacheMode, CrashImageGeneratorOptions};
 use crate::set::{random_bitvec, random_subsets_limit};
-use crate::{MemoryImage, MemoryImageMmap};
 
 trait Store {
     /// Start address of this store.

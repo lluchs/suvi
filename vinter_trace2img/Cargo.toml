@@ -3,25 +3,16 @@ name = "vinter_trace2img"
 version = "0.1.0"
 edition = "2021"
 
-[[bench]]
-name = "image"
-harness = false
-
-[dev-dependencies]
-criterion = "0.5"
-
 [dependencies]
 vinter_common = { path = "../vinter_common" }
+memory_image = { path = "../memory_image" }
 anyhow = "1.0"
 fastrand = "2.0"
 itertools = "0.12.1"
 bitvec = "1.0.1"
 blake3 = "1.5"
-memmap2 = "0.9.4"
 tempfile = "3.10.1"
 clap = { version = "4.5.2", features = ["derive"] }
-libc = "0.2.153"
-linux-raw-sys = { version = "0.6.4", default-features = false, features = ["ioctl"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_yaml = "0.9"                                
 serde_json = "1.0.114"

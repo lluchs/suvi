@@ -1,0 +1,18 @@
+[package]
+name = "memory_image"
+version = "0.1.0"
+edition = "2021"
+
+[[bench]]
+name = "image"
+harness = false
+
+[dev-dependencies]
+criterion = "0.5"
+
+[dependencies]
+anyhow = "1.0"
+memmap2 = "0.9.4"
+libc = "0.2.153"
+linux-raw-sys = { version = "0.6.4", default-features = false, features = ["ioctl"] }
+tempfile = "3.10.1"

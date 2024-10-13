@@ -5,6 +5,7 @@ members = [
 	"vinter_trace",
 	"vinter_trace2img",
 	"vinter_report",
+	"memory_image",
 ]
 exclude = [
 	# Needs to be built with musl.

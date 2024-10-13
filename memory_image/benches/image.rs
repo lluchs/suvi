@@ -1,6 +1,6 @@
 use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
+use memory_image::{MemoryImage, MemoryImageMmap, MemoryImageVec};
 use tempfile::NamedTempFile;
-use vinter_trace2img::{MemoryImage, MemoryImageMmap, MemoryImageVec};
 
 fn bench_images_clone(c: &mut Criterion) {
     let MB = 1024 * 1024;

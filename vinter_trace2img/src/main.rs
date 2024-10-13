@@ -18,9 +18,10 @@ use serde::Serialize;
 
 use vinter_common::Mmss;
 
+use memory_image::{MemoryImage, MemoryImageMmap};
 use vinter_trace2img::{
-    GenericCrashImageGenerator, MemoryImage, MemoryImageMmap, MemoryReplayer, PartialRerunConfig,
-    WarningType, X86PersistentMemory,
+    GenericCrashImageGenerator, MemoryReplayer, PartialRerunConfig, WarningType,
+    X86PersistentMemory,
 };
 
 #[derive(Parser)]

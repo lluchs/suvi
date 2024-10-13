@@ -20,6 +20,7 @@ use std::sync::mpsc::channel;
 
 use anyhow::{anyhow, bail, Context, Result};
 
+use memory_image::{MemoryImage, MemoryImageMmap};
 use vinter_common::fptree::FailurePointTree;
 use vinter_common::trace::{self, TraceEntry};
 use vinter_common::{
@@ -27,9 +28,7 @@ use vinter_common::{
     SemanticStateHash, Test,
 };
 
-mod image;
 mod set;
-pub use image::{MemoryImage, MemoryImageMmap, MemoryImageVec};
 
 mod pmem;
 pub use pmem::{WarningType, X86PersistentMemory, CACHELINE_SIZE};
