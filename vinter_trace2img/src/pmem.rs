@@ -8,7 +8,7 @@ use serde::Serialize;
 use vinter_common::{CrashPersistenceType, IncludeNT};
 
 use crate::config::{CacheMode, CrashImageGeneratorOptions};
-use crate::set::{random_bitvec, random_subsets_limit};
+use crate::set::random_subsets_limit;
 
 trait Store {
     /// Start address of this store.
@@ -240,6 +240,11 @@ impl DirtyCacheLine {
         self.stores.iter().any(|s| s.is_nt())
     }
 
+    /// Are there any cached stores to this line?
+    fn has_cached_stores(&self) -> bool {
+        self.stores.iter().any(|s| !s.is_nt())
+    }
+
     /// Do any pending writes overlap with an access at the specified address and size?
     pub fn overlaps_access(&self, address: usize, size: usize) -> bool {
         let access_range = address..(address + size);
@@ -421,42 +426,6 @@ impl X86PersistentMemory {
         }
     }
 
-    /// Generate crash images that can occur on an eADR system (persistent caches).
-    // pub fn generate_eadr_crash_images(
-    //     &self,
-    //     include_lines: HashSet<usize>,
-    //     mut yield_image: impl FnMut(&MemoryImageMmap, CrashPersistenceType) -> Result<()>,
-    // ) -> Result<()> {
-    //     // Find pending NT stores.
-    //     let nt_lines: HashSet<usize> = include_lines
-    //         .iter()
-    //         .copied()
-    //         .filter(|line| self.dirty_lines[line].has_nt_stores())
-    //         .collect();
-    //     // Generate a crash image for each write in sequence if it is read by the recovery.
-    //     let mut image = self.image.try_clone()?;
-    //     for (i, write) in self.global_ordered_writes.iter().enumerate() {
-    //         write.apply_to(&mut image);
-    //         if include_lines.contains(&(write.address_start / CACHELINE_SIZE)) {
-    //             let crash_persistence_type = CrashPersistenceType::StrictSubsetPersisted {
-    //                 strict_subset_lines: None,
-    //                 write_limit: Some(i + 1),
-    //                 // Dirty lines are all lines touched by later writes, plus those with NT stores.
-    //                 dirty_lines: (&self.global_ordered_writes[(i + 1)..])
-    //                     .iter()
-    //                     .map(|w| w.line())
-    //                     .collect::<HashSet<_>>()
-    //                     .union(&nt_lines)
-    //                     .copied()
-    //                     .collect(),
-    //             };
-    //             yield_image(&image, crash_persistence_type)?;
-    //         }
-    //     }
-    //     Ok(())
-    // }
-
-    // TODO: support eADR
     /// Generate crash images for strongly-ordered cached stores without eADR.
     pub fn generate_crash_images(
         &mut self,
@@ -465,16 +434,29 @@ impl X86PersistentMemory {
         rng: &mut fastrand::Rng,
         mut yield_image: impl FnMut(&MemoryImageMmap, Vec<CrashPersistenceType>) -> Result<()>,
     ) -> Result<()> {
-        if include_lines.len() > self.options.max_subsets_log2 as usize {
-            self.warnings.push(Warning {
-                trace_id,
-                what: WarningType::LineCombinationCutoffReached,
-            });
-        }
-        let include_lines_vec: Vec<usize> = include_lines.iter().copied().collect();
-        let random_subsets =
-            random_subsets_limit(rng, self.options.max_subsets_log2, &include_lines_vec);
+        let random_subsets = {
+            // For eADR, only generate random subsets for NT stores.
+            let subset_lines: Vec<usize> = match self.options.cache_mode {
+                CacheMode::Volatile => include_lines.iter().copied().collect(),
+                CacheMode::Persistent => include_lines
+                    .iter()
+                    .copied()
+                    .filter(|l| self.dirty_lines[l].has_nt_stores())
+                    .collect(),
+            };
+            if subset_lines.len() > self.options.max_subsets_log2 as usize {
+                self.warnings.push(Warning {
+                    trace_id,
+                    what: WarningType::LineCombinationCutoffReached,
+                });
+            }
+            random_subsets_limit(rng, self.options.max_subsets_log2, &subset_lines)
+        };
         let mut subset_gen = SubsetGen::new(
+            match self.options.cache_mode {
+                CacheMode::Volatile => SubsetGenMode::VolatileCache,
+                CacheMode::Persistent => SubsetGenMode::PersistentCache,
+            },
             random_subsets
                 .iter()
                 .map(|v| v.iter().copied().collect())
@@ -482,9 +464,19 @@ impl X86PersistentMemory {
             self.image.try_clone()?,
             self.dirty_lines.keys().copied().collect(),
         );
+        // For eADR, we need to consider stores from all lines with cached stores.
+        let eadr_extra_lines = match self.options.cache_mode {
+            CacheMode::Volatile => HashSet::new(),
+            CacheMode::Persistent => self
+                .dirty_lines
+                .iter()
+                .filter(|(_, line)| line.has_cached_stores())
+                .map(|(&idx, _)| idx)
+                .collect(),
+        };
         // Collect all cached writes to these lines, keeping track of the last store of each line.
         let mut stores: Vec<(&SeqStore, bool)> = include_lines
-            .iter()
+            .union(&eadr_extra_lines)
             .flat_map(|line_idx| {
                 let line = &self.dirty_lines[line_idx];
                 let len = line.stores.len();
@@ -515,7 +507,7 @@ impl X86PersistentMemory {
                 }
             }
             // Generate image with unfenced cached stores if there were any.
-            if store.counter() > self.fenced_until {
+            if store.counter() > self.fenced_until && include_lines.contains(&store.line_number()) {
                 subset_gen.yield_images(Some(i), IncludeNT::None, &mut yield_image)?;
             }
             // Generate additional images with NT stores if there were any, and there were cached stores or we have seen all NT stores.
@@ -523,6 +515,7 @@ impl X86PersistentMemory {
                 && (store.counter() > self.fenced_until || i == stores.len() - 1)
             {
                 let mut nt_subset_gen = subset_gen.lazy_clone();
+                nt_subset_gen.set_mode(SubsetGenMode::NT);
                 for (_, &(n, last)) in &trailing_nt_stores {
                     nt_subset_gen.apply_store(n, last)?;
                 }
@@ -556,8 +549,16 @@ struct SubsetGenItem {
     dirty: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SubsetGenMode {
+    VolatileCache,
+    PersistentCache,
+    NT,
+}
+
 struct SubsetGen {
     groups: Vec<SubsetGenItem>,
+    mode: SubsetGenMode,
 }
 
 struct SubsetGenClone<'a> {
@@ -613,6 +614,7 @@ impl SubsetGenItem {
 
 impl SubsetGen {
     fn new(
+        mode: SubsetGenMode,
         subset_lines: Vec<HashSet<usize>>,
         image: MemoryImageMmap,
         dirty_lines: HashSet<usize>,
@@ -624,11 +626,15 @@ impl SubsetGen {
                 dirty_lines,
                 dirty: false,
             }],
+            mode,
         }
     }
 
-    fn new_empty() -> SubsetGen {
-        SubsetGen { groups: Vec::new() }
+    fn new_empty(mode: SubsetGenMode) -> SubsetGen {
+        SubsetGen {
+            groups: Vec::new(),
+            mode,
+        }
     }
 
     /// Apply a store to all groups that include its line.
@@ -636,7 +642,12 @@ impl SubsetGen {
         let line_number = store.line_number();
         let mut new_groups = Vec::with_capacity(self.groups.len() * 2);
         for group in self.groups.drain(..) {
-            let (group_incl, group_excl) = group.partition(line_number)?;
+            // Partition in groups that have this line and groups that don't. For eADR, apply store to all groups.
+            let (group_incl, group_excl) = if self.mode == SubsetGenMode::PersistentCache {
+                (Some(group), None)
+            } else {
+                group.partition(line_number)?
+            };
             if let Some(mut g) = group_incl {
                 store.apply_to(&mut g.image);
                 if last {
@@ -664,16 +675,25 @@ impl SubsetGen {
             group.image.memoize_hash();
             yield_image(
                 &group.image,
-                group
-                    .lines
-                    .iter()
-                    .map(|lines| CrashPersistenceType::StrictSubsetPersisted {
-                        strict_subset_lines: Some(lines.iter().copied().collect()),
+                if self.mode == SubsetGenMode::PersistentCache {
+                    vec![CrashPersistenceType::StrictSubsetPersisted {
+                        strict_subset_lines: None,
                         write_limit,
                         include_nt,
                         dirty_lines: group.dirty_lines.iter().copied().collect(),
-                    })
-                    .collect(),
+                    }]
+                } else {
+                    group
+                        .lines
+                        .iter()
+                        .map(|lines| CrashPersistenceType::StrictSubsetPersisted {
+                            strict_subset_lines: Some(lines.iter().copied().collect()),
+                            write_limit,
+                            include_nt,
+                            dirty_lines: group.dirty_lines.iter().copied().collect(),
+                        })
+                        .collect()
+                },
             )?;
         }
         Ok(())
@@ -683,7 +703,7 @@ impl SubsetGen {
     fn lazy_clone(&self) -> SubsetGenClone<'_> {
         SubsetGenClone {
             orig: self,
-            modified: SubsetGen::new_empty(),
+            modified: SubsetGen::new_empty(self.mode),
             modified_lines: HashSet::new(),
             cloned_idx: HashSet::new(),
         }
@@ -691,8 +711,13 @@ impl SubsetGen {
 }
 
 impl<'a> SubsetGenClone<'a> {
+    fn set_mode(&mut self, mode: SubsetGenMode) {
+        self.modified.mode = mode;
+    }
+
     /// Apply a store to all groups that include its line.
     fn apply_store(&mut self, store: &dyn Store, last: bool) -> Result<()> {
+        assert!(self.modified.mode != SubsetGenMode::PersistentCache);
         let line_number = store.line_number();
         // Did we already clone groups with this line?
         if !self.modified_lines.contains(&line_number) {

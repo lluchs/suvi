@@ -9,7 +9,7 @@ use std::process::Command;
 use std::rc::Rc;
 use std::time::Instant;
 
-use config::{CacheMode, CrashImageGenerator, CrashImageGeneratorOptions};
+use config::{CrashImageGenerator, CrashImageGeneratorOptions};
 use tempdir::TempDir;
 
 use futures_executor::ThreadPool;
@@ -794,7 +794,6 @@ impl GenericCrashImageGenerator {
                     // Do we have any unpersisted reads?
                     if !include_lines.is_empty() {
                         let mut heuristic_images = Vec::new();
-                        let cache_mode = self.generator_options.cache_mode;
                         // Clone and write back rng to avoid double borrow.
                         let mut rng = self.rng.clone();
                         {
