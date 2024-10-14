@@ -11,8 +11,10 @@ harness = false
 criterion = "0.5"
 
 [dependencies]
-anyhow = "1.0"
+anyhow.workspace = true
+bitvec.workspace = true
+blake3.workspace = true
+tempfile.workspace = true
 memmap2 = "0.9.4"
 libc = "0.2.153"
 linux-raw-sys = { version = "0.6.4", default-features = false, features = ["ioctl"] }
-tempfile = "3.10.1"

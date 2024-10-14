@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::Write;
-use std::ops::{Deref, DerefMut};
+use std::ops::{Deref, DerefMut, Range};
 use std::path::Path;
 use std::sync::Once;
 
@@ -8,40 +8,96 @@ use anyhow::{Context, Result};
 use memmap2::{MmapMut, MmapOptions};
 use tempfile::NamedTempFile;
 
+use crate::memo_hash::MemoHash;
+
+const MEMO_LOG2: u32 = 5;
+
 pub trait MemoryImage: Deref<Target = [u8]> + DerefMut + std::marker::Sized {
-    /// Create a new image with the given size.
-    fn new(len: usize) -> Result<Self>;
     /// Try to clone the image.
     fn try_clone(&self) -> Result<Self>;
     /// Persist the image to the given file.
     fn persist(&self, file: &mut File) -> Result<()>;
-}
 
-pub type MemoryImageVec = Vec<u8>;
-
-impl MemoryImage for MemoryImageVec {
-    fn new(len: usize) -> Result<Self> {
-        Ok(vec![0; len])
+    /// Calculate a hash of the image.
+    fn hash(&self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(self);
+        hasher.finalize().into()
     }
 
+    /// Partially calculate a hash of the image and memoize the result.
+    fn memoize_hash(&mut self);
+
+    /// Invalidate a memoized hash when modifying the image.
+    fn invalidate_hash(&mut self, range: Range<usize>);
+}
+
+macro_rules! memo_hash_impls {
+    ($data_field:ident) => {
+        fn memoize_hash(&mut self) {
+            self.memo_hash.memoize_subtrees(self.$data_field.deref());
+        }
+
+        fn invalidate_hash(&mut self, range: Range<usize>) {
+            self.memo_hash.invalidate_range(range);
+        }
+
+        fn hash(&self) -> [u8; 32] {
+            self.memo_hash.hash(self.deref()).into()
+        }
+    };
+}
+
+#[derive(Clone)]
+pub struct MemoryImageVec {
+    vec: Vec<u8>,
+    memo_hash: MemoHash,
+}
+
+impl MemoryImageVec {
+    pub fn new(len: usize) -> MemoryImageVec {
+        MemoryImageVec {
+            vec: vec![0; len],
+            memo_hash: MemoHash::new(MEMO_LOG2, len),
+        }
+    }
+}
+
+impl MemoryImage for MemoryImageVec {
     fn try_clone(&self) -> Result<Self> {
         Ok(self.clone())
     }
 
     fn persist(&self, file: &mut File) -> Result<()> {
-        file.write_all(self)?;
+        file.write_all(&self.vec)?;
         Ok(())
+    }
+
+    memo_hash_impls!(vec);
+}
+
+impl Deref for MemoryImageVec {
+    type Target = [u8];
+    fn deref(&self) -> &Self::Target {
+        self.vec.deref()
+    }
+}
+
+impl DerefMut for MemoryImageVec {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.vec.deref_mut()
     }
 }
 
 pub struct MemoryImageMmap {
     tmpfile: NamedTempFile,
     mapping: MmapMut,
+    memo_hash: MemoHash,
 }
 
 impl MemoryImageMmap {
-    /// Create a new image in the given directory. The directory should be in a file system that
-    /// supports reflinks. Later calls to `persist()` should be in the same file system.
+    /// Create a new image in the given directory, copying from another file.
+    /// The directory should be in a file system that supports reflinks. Later calls to `persist()` should be in the same file system.
     pub fn new_from_orig<P: AsRef<Path>>(dir: P, len: usize, orig: Option<File>) -> Result<Self> {
         let mut tmpfile =
             NamedTempFile::new_in(dir).context("creating temporary file for PMEM image failed")?;
@@ -57,35 +113,46 @@ impl MemoryImageMmap {
         }
         // safety: we create a shared mapping to a temporay file, so we will always hold the only
         // reference.
-        let mapping = unsafe { MmapOptions::new().populate().map_mut(&tmpfile)? };
+        let mapping = unsafe { MmapOptions::new().map_mut(&tmpfile)? };
 
-        Ok(MemoryImageMmap { tmpfile, mapping })
+        let memo_hash = MemoHash::new(MEMO_LOG2, len);
+
+        Ok(MemoryImageMmap {
+            tmpfile,
+            mapping,
+            memo_hash,
+        })
     }
+
+    /// Create a new image in the given directory. The directory should be in a file system that
+    /// supports reflinks. Later calls to `persist()` should be in the same file system.
     pub fn new_in<P: AsRef<Path>>(dir: P, len: usize) -> Result<Self> {
         return Self::new_from_orig::<P>(dir, len, None);
     }
 }
 
 impl MemoryImage for MemoryImageMmap {
-    fn new(len: usize) -> Result<Self> {
-        MemoryImageMmap::new_in(std::env::current_dir()?, len)
-    }
-
     fn try_clone(&self) -> Result<Self> {
         // unwrap: tmpfile will always have a parent directory.
         let mut tmpfile = NamedTempFile::new_in(self.tmpfile.path().parent().unwrap())
             .context("creating temporary file for PMEM image failed")?;
         reflink_or_copy(self.tmpfile.as_file(), tmpfile.as_file_mut())?;
         // safety: same as in new_in()
-        let mapping = unsafe { MmapOptions::new().populate().map_mut(&tmpfile)? };
+        let mapping = unsafe { MmapOptions::new().map_mut(&tmpfile)? };
 
-        Ok(MemoryImageMmap { tmpfile, mapping })
+        Ok(MemoryImageMmap {
+            tmpfile,
+            mapping,
+            memo_hash: self.memo_hash.clone(),
+        })
     }
 
     /// Persist a snapshot of the memory image to a file.
     fn persist(&self, file: &mut File) -> Result<()> {
         reflink_or_copy(self.tmpfile.as_file(), file)
     }
+
+    memo_hash_impls!(mapping);
 }
 
 impl Deref for MemoryImageMmap {
@@ -140,27 +207,35 @@ fn reflink_or_copy(source: &File, target: &mut File) -> Result<()> {
 mod tests {
     use super::*;
     use anyhow::Result;
+    use blake3::Hash;
 
-    fn test_memory_image<T>() -> Result<()>
+    const LEN: usize = 1 << 23;
+
+    fn test_memory_image<T>(mut img: T) -> Result<()>
     where
         T: MemoryImage,
     {
-        let len = 1 << 23;
-        let mut img = T::new(len)?;
+        img.memoize_hash();
+        assert_eq!(Hash::from_bytes(img.hash()), blake3::hash(&img));
+
         img[0] = 42;
+        img.invalidate_hash(0..1);
         let clone = img.try_clone()?;
         assert_eq!(img[0], 42);
         assert_eq!(clone[0], 42);
+
+        assert_eq!(Hash::from_bytes(clone.hash()), blake3::hash(&clone));
+
         Ok(())
     }
 
     #[test]
     fn test_memory_image_vec() -> Result<()> {
-        test_memory_image::<MemoryImageVec>()
+        test_memory_image(MemoryImageVec::new(LEN))
     }
 
     #[test]
     fn test_memory_image_mmap() -> Result<()> {
-        test_memory_image::<MemoryImageMmap>()
+        test_memory_image(MemoryImageMmap::new_in(std::env::current_dir()?, LEN)?)
     }
 }

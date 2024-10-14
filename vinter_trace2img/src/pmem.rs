@@ -28,7 +28,7 @@ trait Store {
     }
 
     /// Apply this store to the memory image.
-    fn apply_to(&self, image: &mut [u8]);
+    fn apply_to(&self, image: &mut MemoryImageMmap);
 }
 
 /// Represents a single strongly-ordered cached store.
@@ -72,8 +72,10 @@ impl Store for CachedStore {
         self.address + self.value.len()
     }
 
-    fn apply_to(&self, image: &mut [u8]) {
-        image[self.address_range()].copy_from_slice(&self.value);
+    fn apply_to(&self, image: &mut MemoryImageMmap) {
+        let range = self.address_range();
+        image[range.clone()].copy_from_slice(&self.value);
+        image.invalidate_hash(range);
     }
 }
 
@@ -110,16 +112,16 @@ impl Store for NTStores {
         self.address_start() + CACHELINE_SIZE
     }
 
-    fn apply_to(&self, image: &mut [u8]) {
-        for (i, (image_byte, data_byte)) in image[self.address_range()]
-            .iter_mut()
-            .zip(self.data)
-            .enumerate()
+    fn apply_to(&self, image: &mut MemoryImageMmap) {
+        let range = self.address_range();
+        for (i, (image_byte, data_byte)) in
+            image[range.clone()].iter_mut().zip(self.data).enumerate()
         {
             if self.valid & (1u64 << i) != 0 {
                 *image_byte = data_byte;
             }
         }
+        image.invalidate_hash(range);
     }
 }
 
@@ -659,6 +661,7 @@ impl SubsetGen {
     ) -> Result<()> {
         for group in self.groups.iter_mut().filter(|g| g.dirty) {
             group.dirty = false;
+            group.image.memoize_hash();
             for lines in &group.lines {
                 yield_image(
                     &group.image,

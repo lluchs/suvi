@@ -195,19 +195,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "blake3"
-version = "1.5.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d82033247fd8e890df8f740e407ad4d038debb9eb1f40533fffb32e7d17dc6f7"
-dependencies = [
- "arrayref",
- "arrayvec",
- "cc",
- "cfg-if",
- "constant_time_eq",
-]
-
-[[package]]
 name = "bumpalo"
 version = "3.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -793,6 +780,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "iroh-blake3"
+version = "1.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "efbba31f40a650f58fa28dd585a8ca76d8ae3ba63aacab4c8269004a0c803930"
+dependencies = [
+ "arrayref",
+ "arrayvec",
+ "cc",
+ "cfg-if",
+ "constant_time_eq",
+]
+
+[[package]]
 name = "is-terminal"
 version = "0.4.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -931,7 +931,9 @@ name = "memory_image"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bitvec",
  "criterion",
+ "iroh-blake3",
  "libc",
  "linux-raw-sys 0.6.5",
  "memmap2 0.9.4",
@@ -1697,8 +1699,8 @@ dependencies = [
  "anyhow",
  "bincode",
  "bincode_derive",
- "blake3",
  "hex",
+ "iroh-blake3",
  "serde",
  "snap",
 ]
@@ -1736,11 +1738,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bitvec",
- "blake3",
  "clap",
  "fastrand",
  "futures-executor",
  "futures-lite",
+ "iroh-blake3",
  "itertools 0.12.1",
  "memory_image",
  "num_cpus",

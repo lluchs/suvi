@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Error, Write};
+use std::io::{BufRead, BufReader, Error, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -711,7 +711,7 @@ impl GenericCrashImageGenerator {
         macro_rules! image_entry {
             ($image:expr) => {{
                 let image = $image;
-                let hash = CrashImageHash::new(blake3::hash(image));
+                let hash = CrashImageHash::new(image.hash().into());
                 let path = self.crash_image_path(&hash);
                 match self.crash_images.entry(hash) {
                     Entry::Vacant(e) => {
@@ -969,11 +969,13 @@ impl GenericCrashImageGenerator {
         self.warnings = warnings;
 
         // Check that replay was correct by comparing with final.img from the tracer.
-        if let Ok(final_img) = File::open(self.output_dir.join("final.img")) {
+        if let Ok(mut final_img) = File::open(self.output_dir.join("final.img")) {
             let mut mem = replayer_mem.borrow_mut();
             mem.persist_unpersisted();
-            let replay_hash = blake3::hash(&mem.image);
-            let final_hash = blake3::Hasher::new().update_reader(final_img)?.finalize();
+            let replay_hash: blake3::Hash = mem.image.hash().into();
+            let mut final_mem = Vec::new();
+            final_img.read_to_end(&mut final_mem)?;
+            let final_hash = blake3::hash(&final_mem);
             if replay_hash != final_hash {
                 println!("BUG: replay result does not match final.img");
                 println!("     replay: {}", replay_hash);

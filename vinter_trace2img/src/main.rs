@@ -18,7 +18,7 @@ use serde::Serialize;
 
 use vinter_common::Mmss;
 
-use memory_image::{MemoryImage, MemoryImageMmap};
+use memory_image::MemoryImageMmap;
 use vinter_trace2img::{
     GenericCrashImageGenerator, MemoryReplayer, PartialRerunConfig, WarningType,
     X86PersistentMemory,
@@ -119,7 +119,7 @@ async fn main() -> Result<()> {
             trace,
             output,
         } => {
-            let image = MemoryImageMmap::new(pmem_len)?;
+            let image = MemoryImageMmap::new_in(&output.parent().unwrap(), pmem_len)?;
             let options = CrashImageGeneratorOptions::default();
             let mem = X86PersistentMemory::new(image, options)?;
             let mut replayer = MemoryReplayer::new(mem);
