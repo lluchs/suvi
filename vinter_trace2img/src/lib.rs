@@ -799,14 +799,16 @@ impl GenericCrashImageGenerator {
                         let mut rng = self.rng.clone();
                         {
                             let yield_image = |image: &MemoryImageMmap,
-                                               persistence_type: CrashPersistenceType|
+                                               persistence_types: Vec<CrashPersistenceType>|
                              -> Result<()> {
                                 let entry = image_entry!(image);
-                                entry.originating_crashes.push(CrashMetadata {
-                                    fence_id,
-                                    persistence_type,
-                                    checkpoint_id,
-                                });
+                                for persistence_type in persistence_types {
+                                    entry.originating_crashes.push(CrashMetadata {
+                                        fence_id,
+                                        persistence_type,
+                                        checkpoint_id,
+                                    });
+                                }
                                 heuristic_images.push(entry.hash);
                                 Ok(())
                             };

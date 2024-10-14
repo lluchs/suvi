@@ -463,7 +463,7 @@ impl X86PersistentMemory {
         trace_id: usize,
         include_lines: HashSet<usize>,
         rng: &mut fastrand::Rng,
-        mut yield_image: impl FnMut(&MemoryImageMmap, CrashPersistenceType) -> Result<()>,
+        mut yield_image: impl FnMut(&MemoryImageMmap, Vec<CrashPersistenceType>) -> Result<()>,
     ) -> Result<()> {
         if include_lines.len() > self.options.max_subsets_log2 as usize {
             self.warnings.push(Warning {
@@ -657,22 +657,24 @@ impl SubsetGen {
         &mut self,
         write_limit: Option<usize>,
         include_nt: IncludeNT,
-        mut yield_image: impl FnMut(&MemoryImageMmap, CrashPersistenceType) -> Result<()>,
+        mut yield_image: impl FnMut(&MemoryImageMmap, Vec<CrashPersistenceType>) -> Result<()>,
     ) -> Result<()> {
         for group in self.groups.iter_mut().filter(|g| g.dirty) {
             group.dirty = false;
             group.image.memoize_hash();
-            for lines in &group.lines {
-                yield_image(
-                    &group.image,
-                    CrashPersistenceType::StrictSubsetPersisted {
+            yield_image(
+                &group.image,
+                group
+                    .lines
+                    .iter()
+                    .map(|lines| CrashPersistenceType::StrictSubsetPersisted {
                         strict_subset_lines: Some(lines.iter().copied().collect()),
                         write_limit,
                         include_nt,
                         dirty_lines: group.dirty_lines.iter().copied().collect(),
-                    },
-                )?;
-            }
+                    })
+                    .collect(),
+            )?;
         }
         Ok(())
     }
@@ -712,7 +714,7 @@ impl<'a> SubsetGenClone<'a> {
         &mut self,
         write_limit: Option<usize>,
         include_nt: IncludeNT,
-        mut yield_image: impl FnMut(&MemoryImageMmap, CrashPersistenceType) -> Result<()>,
+        mut yield_image: impl FnMut(&MemoryImageMmap, Vec<CrashPersistenceType>) -> Result<()>,
     ) -> Result<()> {
         self.modified
             .yield_images(write_limit, include_nt, &mut yield_image)
