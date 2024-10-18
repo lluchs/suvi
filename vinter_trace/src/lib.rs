@@ -94,6 +94,7 @@ fn panda_uninit(_: &mut PluginHandle) {
 }
 
 const CPUID_HYPERCALL_MAGIC: u64 = 0x40000000; // see hypercall.c
+const CPUID_VINTER_SUCCESS_MAGIC: u64 = 0x50000000; // see hypercall.c
 
 // from std::ptr::copy documentation
 /// # Safety
@@ -562,7 +563,7 @@ fn init() -> Result<TracerState> {
                 })
                 .expect("failed writing trace");
             // return value
-            panda::regs::set_reg(cpu_state, PandaReg::RAX, 0);
+            panda::regs::set_reg(cpu_state, PandaReg::RAX, CPUID_VINTER_SUCCESS_MAGIC);
             // prevent further processing of cpuid
             true
         });
