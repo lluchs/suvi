@@ -3,12 +3,102 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use anyhow::Result;
+use bitvec::array::BitArray;
+use bitvec::bitarr;
+use bitvec::order::Lsb0;
 use memory_image::{MemoryImage, MemoryImageMmap};
 use serde::Serialize;
 use vinter_common::{CrashPersistenceType, IncludeNT};
 
 use crate::config::{CacheMode, CrashImageGeneratorOptions};
 use crate::set::random_subsets_limit;
+
+/// A set of bytes that were accessed by stores.
+#[derive(Clone, Debug)]
+pub struct AccessedMemory {
+    lines: HashMap<usize, BitArray<[u64; 1]>>,
+}
+
+/// Converts a range of addresses to pairs of (line number, range within that line).
+fn address_range_to_line_range(range: Range<usize>) -> impl Iterator<Item = (usize, Range<usize>)> {
+    let min_line_number = range.start / CACHELINE_SIZE;
+    let max_line_number = (range.end - 1) / CACHELINE_SIZE;
+    (min_line_number..=max_line_number).map(move |line| {
+        let byte_min = if line == min_line_number {
+            range.start % CACHELINE_SIZE
+        } else {
+            0
+        };
+        let byte_max = if line == max_line_number {
+            (range.end - 1) % CACHELINE_SIZE
+        } else {
+            CACHELINE_SIZE - 1
+        };
+        (line, byte_min..(byte_max + 1))
+    })
+}
+
+impl AccessedMemory {
+    /// Initialize with no accessed addresses.
+    pub fn new() -> AccessedMemory {
+        AccessedMemory {
+            lines: HashMap::new(),
+        }
+    }
+
+    /// Initialize with all given cache lines accessed.
+    pub fn from_lines(lines: impl Iterator<Item = usize>) -> AccessedMemory {
+        AccessedMemory {
+            lines: lines
+                .map(|n| (n, bitarr![const u64, Lsb0; 1; 64]))
+                .collect(),
+        }
+    }
+
+    /// Mark the given range of addresses as accessed.
+    pub fn access_range(&mut self, addr_range: Range<usize>) {
+        for (line, range) in address_range_to_line_range(addr_range) {
+            self.lines.entry(line).or_default()[range].fill(true);
+        }
+    }
+
+    /// Returns an iterator over the accessed cache lines.
+    pub fn lines(&self) -> impl Iterator<Item = usize> + ExactSizeIterator + '_ {
+        self.lines.keys().copied()
+    }
+
+    /// Are there any accessed lines?
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    /// Does any store to this dirty line touch accessed memory?
+    pub fn line_overlaps_access(&self, line: &DirtyCacheLine) -> bool {
+        line.iter_stores().any(|s| self.store_overlaps_access(s))
+    }
+
+    /// Does the given store touch accessed memory?
+    fn store_overlaps_access(&self, store: &dyn Store) -> bool {
+        address_range_to_line_range(store.address_range())
+            .map(|(line, range)| {
+                self.lines
+                    .get(&line)
+                    .map(|bytes| bytes[range].first_one().is_some())
+                    .unwrap_or(false)
+            })
+            .any(|b| b)
+    }
+
+    /// Calculate self ∪ other
+    pub fn union(self, other: &AccessedMemory) -> AccessedMemory {
+        let mut result = self;
+        for (&line, bits_other) in other.lines.iter() {
+            let bits = result.lines.entry(line).or_default();
+            *bits |= bits_other;
+        }
+        result
+    }
+}
 
 trait Store {
     /// Start address of this store.
@@ -272,6 +362,8 @@ pub enum WarningType {
     MixedStores,
     /// Encountered a fence without current writes. Might indicate a performance bug.
     FenceWithoutPendingLines,
+    /// There were dirty cache lines that were read at the last fence, but not at the current one.
+    HeuristicReadsSetShrinkedButDirty,
 }
 
 /// A warning is an inaccuracy in the model that might lead to missed bugs.
@@ -430,10 +522,16 @@ impl X86PersistentMemory {
     pub fn generate_crash_images(
         &mut self,
         trace_id: usize,
-        include_lines: HashSet<usize>,
+        accessed_lines: AccessedMemory,
         rng: &mut fastrand::Rng,
         mut yield_image: impl FnMut(&MemoryImageMmap, Vec<CrashPersistenceType>) -> Result<()>,
     ) -> Result<()> {
+        let include_lines = self
+            .dirty_lines
+            .iter()
+            .filter(|(_, line)| accessed_lines.line_overlaps_access(line))
+            .map(|(&idx, _)| idx)
+            .collect::<HashSet<usize>>();
         let random_subsets = {
             // For eADR, only generate random subsets for NT stores.
             let subset_lines: Vec<usize> = match self.options.cache_mode {
@@ -491,23 +589,26 @@ impl X86PersistentMemory {
         // Collect trailing NT stores while walking through the stores.
         let mut trailing_nt_stores: HashMap<usize, (&NTStores, bool)> = HashMap::new();
         for (i, &(store, last)) in stores.iter().enumerate() {
-            match store {
+            let store_accessed = match store {
                 SeqStore::CachedStore(c) => {
                     if let Some((n, _)) = trailing_nt_stores.remove(&store.line_number()) {
                         subset_gen.apply_store(n, false)?;
                     }
                     subset_gen.apply_store(c, last)?;
+                    accessed_lines.store_overlaps_access(c)
                 }
                 SeqStore::NTStores(n) => {
                     trailing_nt_stores.insert(n.line_number, (n, last));
+                    false
                 }
                 SeqStore::CachedThenNT(c, n) => {
                     subset_gen.apply_store(c, false)?;
                     trailing_nt_stores.insert(n.line_number, (n, last));
+                    accessed_lines.store_overlaps_access(c)
                 }
-            }
+            };
             // Generate image with unfenced cached stores if there were any.
-            if store.counter() > self.fenced_until && include_lines.contains(&store.line_number()) {
+            if store.counter() > self.fenced_until && store_accessed {
                 subset_gen.yield_images(Some(i), IncludeNT::None, &mut yield_image)?;
             }
             // Generate additional images with NT stores if there were any, and there were cached stores or we have seen all NT stores.

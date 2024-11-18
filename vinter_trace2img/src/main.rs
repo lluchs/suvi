@@ -74,6 +74,9 @@ enum Commands {
         #[clap(short, long)]
         /// Create a JSON output instead of the default, human readable text
         json: bool,
+        #[clap(long)]
+        /// Detect more warnings during analysis.
+        additional_warnings: bool,
         #[clap(short, long)]
         /// Show verbose duration timings (always included in json)
         verbose: bool,
@@ -147,6 +150,7 @@ async fn main() -> Result<()> {
             cache_mode,
             json,
             verbose,
+            additional_warnings,
             kernel_stacktrace,
             trace,
             crash_image,
@@ -245,6 +249,7 @@ async fn main() -> Result<()> {
                         json,
                         kernel_stacktrace,
                         verbose,
+                        additional_warnings,
                         generator_options,
                         rerun_config,
                         tech_config,
@@ -273,6 +278,7 @@ async fn run_test_combined(
     json: bool,
     kernel_stacktrace: bool,
     verbose: bool,
+    additional_warnings: bool,
     generator_options: CrashImageGeneratorOptions,
     rerun_config: PartialRerunConfig,
     tech_config: String,
@@ -285,6 +291,7 @@ async fn run_test_combined(
         cov_dir,
         json,
         kernel_stacktrace,
+        additional_warnings,
         generator_options,
         rerun_config,
     );
@@ -309,6 +316,7 @@ fn run_test1(
     cov_dir: Option<PathBuf>,
     json: bool,
     kernel_stacktrace: bool,
+    additional_warnings: bool,
     generator_options: CrashImageGeneratorOptions,
     rerun_config: PartialRerunConfig,
 ) -> Result<(GenericCrashImageGenerator, PathBuf, usize)> {
@@ -328,6 +336,7 @@ fn run_test1(
         generator_options,
         json,
         kernel_stacktrace,
+        additional_warnings,
         rerun_config,
     )?;
 

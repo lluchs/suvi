@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use config::{CrashImageGenerator, CrashImageGeneratorOptions};
+use pmem::AccessedMemory;
 use tempdir::TempDir;
 
 use futures_executor::ThreadPool;
@@ -187,6 +188,10 @@ pub struct GenericCrashImageGenerator {
     pub semantic_states: HashMap<SemanticStateHash, SemanticState>,
     /// Warnings happening during crash image generation, with their trace location.
     pub warnings: HashMap<WarningType, Vec<usize>>,
+    /// Result of the last reads heuristic.
+    last_reads_heuristic: Option<AccessedMemory>,
+    /// Enable more warnings.
+    additional_warnings: bool,
     fail_recovery_silent: bool,
     failed_recovery_count: usize,
     stacktrace: bool,
@@ -245,6 +250,7 @@ impl GenericCrashImageGenerator {
         generator_options: CrashImageGeneratorOptions,
         fail_recovery_silent: bool,
         generate_stacktrace: bool,
+        additional_warnings: bool,
         rerun_config: PartialRerunConfig,
     ) -> Result<Self> {
         let vm_config: config::Config = {
@@ -393,6 +399,8 @@ impl GenericCrashImageGenerator {
             crash_images,
             semantic_states: HashMap::new(),
             warnings: HashMap::new(),
+            additional_warnings,
+            last_reads_heuristic: None,
             fail_recovery_silent,
             failed_recovery_count: 0,
             stacktrace,
@@ -657,11 +665,12 @@ impl GenericCrashImageGenerator {
     /// Run recovery on the given crash image to obtain the accessed cache lines.
     fn reads_heuristic(
         &mut self,
+        trace_id: usize,
         hash: &CrashImageHash,
         mem: &X86PersistentMemory,
-    ) -> Result<HashSet<usize>> {
+    ) -> Result<AccessedMemory> {
         let mut success = false;
-        let mut read_lines: HashSet<usize> = HashSet::new();
+        let mut accessed = AccessedMemory::new();
         let trace_path = self.trace_recovery(hash).context("recovery trace failed")?;
         let trace_file = File::open(trace_path).context("could not open recovery trace file")?;
         for entry in trace::parse_trace_file_bin(BufReader::new(trace_file)) {
@@ -670,15 +679,7 @@ impl GenericCrashImageGenerator {
                     success = true;
                 }
                 TraceEntry::Read { address, size, .. } => {
-                    let min_line_number = address / CACHELINE_SIZE;
-                    let max_line_number = (address + size - 1) / CACHELINE_SIZE;
-                    for line_number in min_line_number..=max_line_number {
-                        if let Some(line) = mem.dirty_lines.get(&line_number) {
-                            if line.overlaps_access(address, size) {
-                                read_lines.insert(line_number);
-                            }
-                        }
-                    }
+                    accessed.access_range(address..(address + size));
                 }
                 _ => {}
             }
@@ -694,10 +695,37 @@ impl GenericCrashImageGenerator {
         self.crash_images.get_mut(hash).unwrap().heuristic = HeuristicState::HeuristicApplied {
             heuristic_images: Vec::new(),
             modified_lines: mem.dirty_lines.len(),
-            read_lines: read_lines.len(),
+            read_lines: accessed.lines().len(),
         };
 
-        Ok(read_lines)
+        // Include the results from the previous heuristic run to prevent cases where lines were deleted.
+        let result = if let Some(last) = self.last_reads_heuristic.take() {
+            if self.additional_warnings {
+                // Check and print whether there are any dirty lines that were only accessed last time.
+                let accessed_set = accessed.lines().collect::<HashSet<usize>>();
+                for line in last.lines().filter(|line| !accessed_set.contains(line)) {
+                    if let Some(dirty_line) = mem.dirty_lines.get(&line) {
+                        if last.line_overlaps_access(dirty_line) {
+                            self.push_warning(
+                                trace_id,
+                                WarningType::HeuristicReadsSetShrinkedButDirty,
+                            );
+                            writeln!(
+                                self.log,
+                                "Fence {}: Line {} is dirty, but was not read anymore by recovery",
+                                trace_id, line
+                            )?;
+                        }
+                    }
+                }
+            }
+            last.union(&accessed)
+        } else {
+            accessed.clone()
+        };
+        self.last_reads_heuristic = Some(accessed);
+
+        Ok(result)
     }
 
     fn insert_crash_image(
@@ -781,15 +809,15 @@ impl GenericCrashImageGenerator {
             CrashImageGenerator::Heuristic | CrashImageGenerator::None => {
                 // 3. with subsets chosen randomly or by heuristic
                 if let HeuristicState::NotConsidered = fully_persisted_img.heuristic {
-                    let include_lines: HashSet<usize> =
+                    let include_lines =
                         if let CrashImageGenerator::Heuristic = self.generator_options.algorithm {
-                            self.reads_heuristic(&fully_persisted_img_hash, mem)?
+                            self.reads_heuristic(fence_id, &fully_persisted_img_hash, mem)?
                         } else {
                             // Without heuristic, consider all modified lines.
                             fully_persisted_img.heuristic = HeuristicState::AllConsidered {
                                 modified_lines: mem.dirty_lines.len(),
                             };
-                            mem.dirty_lines.keys().copied().collect()
+                            AccessedMemory::from_lines(mem.dirty_lines.keys().copied())
                         };
                     // Do we have any unpersisted reads?
                     if !include_lines.is_empty() {
@@ -960,14 +988,9 @@ impl GenericCrashImageGenerator {
         serde_yaml::to_writer(&index_file, &self.crash_images)
             .context("failed writing crash_images/index.yaml")?;
 
-        let mut warnings: HashMap<WarningType, Vec<usize>> = HashMap::new();
         for warning in &replayer_mem.borrow().warnings {
-            warnings
-                .entry(warning.what)
-                .or_insert_with(|| Vec::new())
-                .push(warning.trace_id);
+            self.push_warning(warning.trace_id, warning.what);
         }
-        self.warnings = warnings;
 
         // Check that replay was correct by comparing with final.img from the tracer.
         if let Ok(mut final_img) = File::open(self.output_dir.join("final.img")) {
@@ -1073,6 +1096,14 @@ impl GenericCrashImageGenerator {
                 Ok(())
             }
         }
+    }
+
+    /// Add a warning at the specified trace id.
+    fn push_warning(&mut self, trace_id: usize, warning: WarningType) {
+        self.warnings
+            .entry(warning)
+            .or_insert_with(|| Vec::new())
+            .push(trace_id);
     }
 }
 
