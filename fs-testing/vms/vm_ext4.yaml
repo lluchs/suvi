@@ -9,6 +9,7 @@ vm:
   mem: '256M'
   prompt: '(/ # |.*---\[ end trace )' # note that the latter cuts of a bit from kernel stack traces, but we can live with that. Put everything in brackets because panda_expect.py runs `self.expectation_ends_re = re.compile(r'(.*)' + expectation)` and uses the first group
   qemu_args: [
+    '-m', '4G',
     '-cpu', 'max,fsgsbase=off', # enable clwb, clflushopt
     '-append', 'console=ttyS0,115200n8 memmap=8M!128M loglevel=1',
    ]
