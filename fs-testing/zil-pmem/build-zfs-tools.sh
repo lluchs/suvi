@@ -2,6 +2,8 @@
 
 set -eux
 
+cd "$( dirname "${BASH_SOURCE[0]}" )"
+
 zfs=openzfs
 
 rm -rf initramfs_zfs

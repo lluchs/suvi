@@ -2,6 +2,8 @@
 
 set -eux
 
+cd "$( dirname "${BASH_SOURCE[0]}" )"
+
 kernel=linux
 build=${kernel}_build
 kernel_abs=$PWD/$kernel

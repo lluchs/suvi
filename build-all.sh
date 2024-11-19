@@ -27,8 +27,12 @@ if test -d fs-testing/linux/winefs_source/Linux-5.1; then
   fi
 fi
 fs-testing/linux/build-kernel.sh winefs
-
 make -C aged_images
+
+# ZFS - 5.11.y cloned to fs-testing/zil-pmem/linux and openzfs cloned to fs-testing/zil-pmem/openzfs
+fs-testing/zil-pmem/build-zfs-builtin.sh
+fs-testing/zil-pmem/build-zfs-tools.sh
+make -Cfs-testing/initramfs O="fs-testing/zil-pmem" initramfs_zilpmem.cpio.gz
 
 # build patched qemu
 mkdir -p qemu_bin && pushd qemu_bin && ../qemu/configure --target-list=x86_64-softmmu --enable-debug --enable-plugins && popd
