@@ -30,8 +30,6 @@
         ]))
         qemu-utils
         python3Packages.pyyaml
-        glibc
-        glibc.static
 
         # Panda
         chrpath
