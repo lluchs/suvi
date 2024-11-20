@@ -510,15 +510,18 @@ impl GenericCrashImageGenerator {
                 self.vm_config.clone(),
                 self.test_config.clone(),
             )
-            .context("failed to trace VM")?;
-            bail!("New tracer is not supported yet. Please use the legacy tracer.");
+            .context("failed to trace VM")
+        } else {
+            self.trace_pre_failure_panda()
         }
+    }
 
+    pub fn trace_pre_failure_panda(&mut self) -> Result<()> {
         let (covext_dir, covext_cmd) = self.create_covext_cmd()?;
 
         let cmd = format!("cat /proc/uptime; cat /proc/uptime; cat /proc/uptime; hypercall start && {prefix} && {suffix} && hypercall success; cat /proc/uptime; {covext}",
-            prefix = self.vm_config.commands.get("trace_cmd_prefix").ok_or_else(|| anyhow!("missing trace_cmd_prefix in VM configuration"))?,
-            suffix = self.test_config.trace_cmd_suffix, covext = covext_cmd);
+        prefix = self.vm_config.commands.get("trace_cmd_prefix").ok_or_else(|| anyhow!("missing trace_cmd_prefix in VM configuration"))?,
+        suffix = self.test_config.trace_cmd_suffix, covext = covext_cmd);
         let metadata_arg = if self.stacktrace {
             Vec::from(["--metadata", "kernel_stacktrace"])
         } else {
