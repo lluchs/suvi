@@ -14,7 +14,14 @@ ln -fsrt target/release vinter_trace/vinter_trace.py
 (cd fs-testing/fs-dump && cargo build --release --target=x86_64-unknown-linux-musl)
 
 # build hypercall
-(cd vinter_trace/hypercall && ./build_hypercall.sh)
+if type nix &> /dev/null; then
+  pushd vinter_trace/hypercall
+  nix build '.#hypercall'
+  cp result/bin/hypercall .
+  popd
+else
+  make -C vinter_trace/hypercall
+fi
 
 # build initramfs
 make -C fs-testing/initramfs
