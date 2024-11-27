@@ -43,10 +43,12 @@ rustup target add x86_64-unknown-linux-musl
 ./build-vinter.sh
 
 # build kernels
+# NovaFS
 git clone https://github.com/NVSL/linux-nova fs-testing/linux/nova
 git -C fs-testing/linux/nova checkout 593f927a78a6900d7cfec58199fb0a4a4fd1d646
 fs-testing/linux/build-kernel.sh nova
 
+# PMFS
 git clone https://github.com/linux-pmfs/pmfs fs-testing/linux/pmfs
 # Note: Building PMFS requires gcc4, build from a suitable container. For example:
 podman run --rm -v"$PWD/fs-testing/linux:/mnt" docker.io/library/gcc:4 \
@@ -56,9 +58,18 @@ apt-get -o Acquire::Check-Valid-Until=false update &&
 apt-get install bc -y --force-yes && 
 /mnt/build-kernel.sh pmfs'
 
+# WineFS
 git clone https://github.com/utsaslab/WineFS fs-testing/linux/winefs_source
 ln -s winefs_source/Linux-5.1 fs-testing/linux/winefs
 fs-testing/linux/build-kernel.sh winefs
+make -C aged_images
+
+# ZFS
+git clone -b linux-5.11.y https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/ fs-testing/zil-pmem/linux
+git clone -b zil-pmem/vinter https://github.com/lluchs/zfs/ fs-testing/zil-pmem/openzfs
+fs-testing/zil-pmem/build-zfs-builtin.sh
+fs-testing/zil-pmem/build-zfs-tools.sh
+make -Cfs-testing/initramfs O="fs-testing/zil-pmem" initramfs_zilpmem.cpio.gz
 
 # build patched qemu
 git clone -b v8.0.5 --recurse-submodules -j8 https://gitlab.com/qemu-project/qemu.git qemu

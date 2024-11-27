@@ -8,6 +8,7 @@ vm:
   mem: '134M'
   prompt: '/ # '
   qemu_args: [
+    '-m', '4G',
     '-cpu', 'max,fsgsbase=off', # enable clwb, clflushopt
     # note we use $ here in memmap because this kernel does not yet support pmem emulation
     '-append', 'console=ttyS0,115200n8 memmap=5M$128M loglevel=1',

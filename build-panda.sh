@@ -5,7 +5,7 @@ set -x
 
 # Disable all plugins, then enable selected plugins.
 sed -i 's/^\w/#\0/' panda/panda/plugins/config.panda
-for plugin in osi osi_linux callstack_instr; do
+for plugin in callstack_instr osi osi_linux; do
   sed -i 's/^#\('$plugin'\)$/\1/' panda/panda/plugins/config.panda
 done
 

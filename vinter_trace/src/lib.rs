@@ -94,6 +94,7 @@ fn panda_uninit(_: &mut PluginHandle) {
 }
 
 const CPUID_HYPERCALL_MAGIC: u64 = 0x40000000; // see hypercall.c
+const CPUID_VINTER_SUCCESS_MAGIC: u64 = 0x50000000; // see hypercall.c
 
 // from std::ptr::copy documentation
 /// # Safety
@@ -207,11 +208,13 @@ struct BeginWhere {
     flush: bool,
     fence: bool,
     hypercall: bool,
+    trace_rw: bool,
+    trace_ff: bool,
 }
 
 /// When to start recording a trace
 impl BeginWhere {
-    pub fn all() -> BeginWhere {
+    pub fn all(trace_rw: bool, trace_ff: bool) -> BeginWhere {
         BeginWhere {
             all: true,
             read: true,
@@ -219,14 +222,17 @@ impl BeginWhere {
             flush: true,
             fence: true,
             hypercall: true,
+            trace_rw,
+            trace_ff
         }
     }
 
     fn enable_all(&mut self) {
+        start_panda_trace(self.trace_rw, self.trace_ff);
         self.all = true;
     }
 
-    pub fn none() -> BeginWhere {
+    pub fn none(trace_rw: bool, trace_ff: bool) -> BeginWhere {
         BeginWhere {
             all: false,
             read: false,
@@ -234,6 +240,8 @@ impl BeginWhere {
             flush: false,
             fence: false,
             hypercall: false,
+            trace_rw,
+            trace_ff
         }
     }
 
@@ -355,10 +363,14 @@ fn init() -> Result<TracerState> {
         }
     };
 
+    let trace_rw = trace_enabled.read || trace_enabled.write;
+    let trace_ff = trace_enabled.fence || trace_enabled.flush;
+
     let mut begin_trace = if ARGS.beginning == "any" {
-        BeginWhere::all()
+        start_panda_trace(trace_rw, trace_ff);
+        BeginWhere::all(trace_rw, trace_ff)
     } else {
-        let mut bw = BeginWhere::none();
+        let mut bw = BeginWhere::none(trace_rw, trace_ff);
         if trace_enabled.is_enabled(ARGS.beginning.as_str())? {
             bw.enable(ARGS.beginning.as_str())?;
         } else {
@@ -551,25 +563,28 @@ fn init() -> Result<TracerState> {
                 })
                 .expect("failed writing trace");
             // return value
-            panda::regs::set_reg(cpu_state, PandaReg::RAX, 0);
+            panda::regs::set_reg(cpu_state, PandaReg::RAX, CPUID_VINTER_SUCCESS_MAGIC);
             // prevent further processing of cpuid
             true
         });
-    }
-
-    unsafe {
-        if trace_enabled.read || trace_enabled.write {
-            panda::sys::panda_enable_memcb();
-        }
-        if trace_enabled.read || trace_enabled.write || trace_enabled.fence || trace_enabled.flush {
-            panda::sys::panda_enable_precise_pc();
-        }
     }
 
     Ok(TracerState {
         writer_thread,
         done_send,
     })
+}
+
+fn start_panda_trace(trace_rw: bool, trace_ff: bool) {
+    unsafe {
+        panda::sys::panda_do_flush_tb();
+        if trace_rw {
+            panda::sys::panda_enable_memcb();
+        }
+        if trace_rw || trace_ff {
+            panda::sys::panda_enable_precise_pc();
+        }
+    }
 }
 
 fn uninit(state: TracerState) -> Result<()> {
