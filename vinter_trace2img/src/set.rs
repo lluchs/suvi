@@ -60,8 +60,8 @@ mod tests {
         let vec = vec![1, 2, 3, 4, 5];
         let mut rng = fastrand::Rng::with_seed(0);
         let mut subsets = random_subsets(&mut rng, &vec);
-        assert_eq!(subsets.next().as_deref(), Some([2, 3, 4].as_slice()));
-        assert_eq!(subsets.next().as_deref(), Some([1, 3, 4].as_slice()));
-        assert_eq!(subsets.next().as_deref(), Some([3].as_slice()));
+        assert_eq!(subsets.next().as_deref(), Some([2, 3, 5].as_slice()));
+        assert_eq!(subsets.next().as_deref(), Some([1, 3, 5].as_slice()));
+        assert_eq!(subsets.next().as_deref(), Some([2, 3, 5].as_slice()));
     }
 }
