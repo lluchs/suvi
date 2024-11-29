@@ -1,0 +1,12 @@
+# Build on a runner with Nix installed.
+default:
+  tags:
+    - nix
+
+stages:
+  - build
+
+build-job:
+  stage: build
+  script:
+    - "nix build -L '.?submodules=1#suvi'"
