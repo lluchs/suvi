@@ -308,12 +308,13 @@ impl ResultAnalyzer {
                     .originating_crashes
                     .clone()
                 {
-                    if let CrashPersistenceType::FullyPersisted { dirty_lines } =
-                        crash.persistence_type
+                    if let CrashPersistenceType::FullyPersisted {
+                        persisted_lines, ..
+                    } = crash.persistence_type
                     {
                         if crash.fence_id == item.fence_id {
-                            new_dirty_lines = dirty_lines.clone();
-                            for line in dirty_lines {
+                            new_dirty_lines = persisted_lines.clone();
+                            for line in persisted_lines {
                                 new_item.dirty_lines.insert(line);
                             }
                         }

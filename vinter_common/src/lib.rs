@@ -82,11 +82,16 @@ pub enum CrashPersistenceType {
     /// Image with no pending writes persisted.
     NothingPersisted,
     /// Image with all pending writes persisted.
-    FullyPersisted { dirty_lines: Vec<usize> },
+    FullyPersisted {
+        /// Which (previously dirty) lines were persisted to create this image?
+        persisted_lines: Vec<usize>,
+        /// Were there NT stores to any lines in `persisted_lines`?
+        include_nt: IncludeNT,
+    },
     /// Image with a subset of all writes persisted.
     StrictSubsetPersisted {
         /// Which lines are persisted? None for eADR cached writes.
-        strict_subset_lines: Option<Vec<usize>>,
+        persisted_lines: Option<Vec<usize>>,
         /// Up to which ordered write to these cache lines did we persist?
         /// None for NT stores.
         write_limit: Option<usize>,

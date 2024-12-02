@@ -25,8 +25,8 @@ use memory_image::{MemoryImage, MemoryImageMmap};
 use vinter_common::fptree::FailurePointTree;
 use vinter_common::trace::{self, TraceEntry};
 use vinter_common::{
-    CrashImage, CrashImageHash, CrashMetadata, CrashPersistenceType, HeuristicState, SemanticState,
-    SemanticStateHash, Test,
+    CrashImage, CrashImageHash, CrashMetadata, CrashPersistenceType, HeuristicState, IncludeNT,
+    SemanticState, SemanticStateHash, Test,
 };
 
 mod set;
@@ -799,7 +799,12 @@ impl GenericCrashImageGenerator {
         fully_persisted_img.originating_crashes.push(CrashMetadata {
             fence_id,
             persistence_type: CrashPersistenceType::FullyPersisted {
-                dirty_lines: mem.dirty_lines.keys().copied().collect(),
+                persisted_lines: mem.dirty_lines.keys().copied().collect(),
+                include_nt: if mem.dirty_lines.values().any(|l| l.has_nt_stores()) {
+                    IncludeNT::Full
+                } else {
+                    IncludeNT::None
+                },
             },
             checkpoint_id,
         });

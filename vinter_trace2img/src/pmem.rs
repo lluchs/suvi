@@ -321,17 +321,17 @@ impl DirtyCacheLine {
     }
 
     /// Does this line have any stores?
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.stores.is_empty()
     }
 
     /// Are there any NT stores to this line?
-    fn has_nt_stores(&self) -> bool {
+    pub fn has_nt_stores(&self) -> bool {
         self.stores.iter().any(|s| s.is_nt())
     }
 
     /// Are there any cached stores to this line?
-    fn has_cached_stores(&self) -> bool {
+    pub fn has_cached_stores(&self) -> bool {
         self.stores.iter().any(|s| !s.is_nt())
     }
 
@@ -778,7 +778,7 @@ impl SubsetGen {
                 &group.image,
                 if self.mode == SubsetGenMode::PersistentCache {
                     vec![CrashPersistenceType::StrictSubsetPersisted {
-                        strict_subset_lines: None,
+                        persisted_lines: None,
                         write_limit,
                         include_nt,
                         dirty_lines: group.dirty_lines.iter().copied().collect(),
@@ -788,7 +788,7 @@ impl SubsetGen {
                         .lines
                         .iter()
                         .map(|lines| CrashPersistenceType::StrictSubsetPersisted {
-                            strict_subset_lines: Some(lines.iter().copied().collect()),
+                            persisted_lines: Some(lines.iter().copied().collect()),
                             write_limit,
                             include_nt,
                             dirty_lines: group.dirty_lines.iter().copied().collect(),
