@@ -8,7 +8,9 @@ use std::mem;
 use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 
-use vinter_common::trace::{new_trace_writer_bin, PmemEvent, TcgPluginConfig, TraceOption};
+use vinter_common::trace::{
+    new_trace_writer_bin, Metadata, PmemTraceEntry, TcgPluginConfig, TraceOption,
+};
 
 mod qemu_plugin_bindings;
 use qemu_plugin_bindings as qp;
@@ -29,7 +31,7 @@ enum UserdataMem {
     Clflush { disas: String },
     Clflushopt { disas: String },
     Clwb { disas: String },
-    Checkpoint,
+    Hypercall,
 }
 
 #[derive(Debug)]
@@ -80,15 +82,18 @@ extern "C" fn my_vcpu_insn_exec_cb(_vcpu_index: ffi::c_uint, userdata: *mut ffi:
     match u {
         UserdataExec::Wbinvd { .. } => {
             // *HAVE_WRITES.lock().unwrap() = true;
-            send_msg(TraceMessage::Pmem(PmemEvent::Wbinvd));
+            send_msg(TraceMessage::Pmem(PmemTraceEntry::Wbinvd));
         }
-        UserdataExec::Fence { .. } => {
+        UserdataExec::Fence { disas } => {
             // let mut have_writes = HAVE_WRITES.lock().unwrap();
             // if *have_writes {
             //     *have_writes = false;
-            //     send_msg(TraceMessage::Pmem(PmemEvent::Fence));
+            //     send_msg(TraceMessage::Pmem(PmemTraceEntry::Fence));
             // }
-            send_msg(TraceMessage::Pmem(PmemEvent::Fence));
+            send_msg(TraceMessage::Pmem(PmemTraceEntry::Fence {
+                mnemonic: disas.to_string(),
+                metadata: Metadata::default(),
+            }));
         }
     }
 }
@@ -106,7 +111,7 @@ extern "C" fn my_vcpu_mem_cb(
 
     // handle checkpoint up here because it doesn't count as a normal memory access
     // otherwise we would skip it as it is not in pmem range
-    if let UserdataMem::Checkpoint = u {
+    if let UserdataMem::Hypercall = u {
         let mut value: u8 = 0;
         unsafe {
             qp::qemu_plugin_vcpu_memory_rw(
@@ -123,8 +128,8 @@ extern "C" fn my_vcpu_mem_cb(
             initialize_pmem_area();
         }
 
-        if conf.trace_what.contains(TraceOption::Checkpoint) {
-            send_msg(TraceMessage::Checkpoint { value });
+        if conf.trace_what.contains(TraceOption::Hypercall) {
+            send_msg(TraceMessage::Hypercall { value });
         }
         return;
     }
@@ -139,18 +144,30 @@ extern "C" fn my_vcpu_mem_cb(
 
     match u {
         // filtering of checkpoint and flush happens in hook_insn
-        UserdataMem::Checkpoint => panic!("checkpoints handled above"),
-        UserdataMem::Clflush { .. } => {
+        UserdataMem::Hypercall => panic!("checkpoints handled above"),
+        UserdataMem::Clflush { disas } => {
             // *HAVE_WRITES.lock().unwrap() = true;
-            send_msg(TraceMessage::Pmem(PmemEvent::Clflush { address }));
+            send_msg(TraceMessage::Pmem(PmemTraceEntry::Clflush {
+                address: address.try_into().unwrap(),
+                mnemonic: disas.to_string(),
+                metadata: Metadata::default(),
+            }));
         }
-        UserdataMem::Clflushopt { .. } => {
+        UserdataMem::Clflushopt { disas } => {
             // *HAVE_WRITES.lock().unwrap() = true;
-            send_msg(TraceMessage::Pmem(PmemEvent::Clflushopt { address }));
+            send_msg(TraceMessage::Pmem(PmemTraceEntry::Clflushopt {
+                address: address.try_into().unwrap(),
+                mnemonic: disas.to_string(),
+                metadata: Metadata::default(),
+            }));
         }
-        UserdataMem::Clwb { .. } => {
+        UserdataMem::Clwb { disas } => {
             // *HAVE_WRITES.lock().unwrap() = true;
-            send_msg(TraceMessage::Pmem(PmemEvent::Clwb { address }));
+            send_msg(TraceMessage::Pmem(PmemTraceEntry::Clwb {
+                address: address.try_into().unwrap(),
+                mnemonic: disas.to_string(),
+                metadata: Metadata::default(),
+            }));
         }
         UserdataMem::ReadWrite {
             disas: _,
@@ -177,16 +194,17 @@ extern "C" fn my_vcpu_mem_cb(
                 }
 
                 if is_store {
-                    send_msg(TraceMessage::Pmem(PmemEvent::Write {
+                    send_msg(TraceMessage::Pmem(PmemTraceEntry::Write {
                         address,
-                        size: nb as u64,
+                        size: nb,
                         content: buf,
                         non_temporal: *is_nt,
+                        metadata: Metadata::default(),
                     }));
                 } else {
-                    send_msg(TraceMessage::Pmem(PmemEvent::Read {
+                    send_msg(TraceMessage::Pmem(PmemTraceEntry::Read {
                         address,
-                        size: nb as u64,
+                        size: nb,
                         content: buf,
                     }));
                 }
@@ -266,7 +284,7 @@ fn hook_insn(insn: *mut qp::QemuPluginInsn) {
         || conf.trace_what.contains(TraceOption::PmemWrite);
     // we do some filtering of mem events inside the callback, because we don't know at this point (and QEMU is weird)
     let maybe_mem_udat = match decoded_insn.mnemonic() {
-        _ if this_is_checkpoint => Some(Box::new(UserdataMem::Checkpoint)), // always checkpoint,
+        _ if this_is_checkpoint => Some(Box::new(UserdataMem::Hypercall)), // always checkpoint,
         // because we use it
         // for pmem init
         Mnemonic::Clflush => conf

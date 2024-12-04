@@ -16,6 +16,7 @@ use tempdir::TempDir;
 use futures_executor::ThreadPool;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
+use vinter_common::trace::PmemTraceEntry;
 use vinter_trace::WorkDir;
 
 use std::sync::mpsc::channel;
@@ -59,45 +60,59 @@ impl MemoryReplayer {
                 deferred_fence = None;
             }
             match &entry {
-                Ok(TraceEntry::Write {
-                    id,
-                    address,
-                    size: _,
-                    content,
-                    non_temporal,
-                    metadata: _,
-                }) => {
-                    self.mem
-                        .borrow_mut()
-                        .write(*id, *address, content, *non_temporal);
-                }
-                Ok(TraceEntry::Fence { id, .. }) => {
-                    // A fence persists all flushed cachelines. For crash image
-                    // generation, we still need to see these flushed lines, so
-                    // defer the flush until the next iteration.
-                    deferred_fence = Some(*id);
-                }
-                Ok(TraceEntry::Flush {
-                    id,
-                    mnemonic,
-                    address,
-                    ..
-                }) => {
-                    let mut mem = self.mem.borrow_mut();
-                    match mnemonic.as_ref() {
-                        "clwb" | "clflushopt" => {
-                            mem.clwb(*address);
+                Ok(TraceEntry::Pmem { id, event }) => {
+                    match event {
+                        PmemTraceEntry::Write {
+                            address,
+                            size: _,
+                            content,
+                            non_temporal,
+                            metadata: _,
+                        } => {
+                            self.mem.borrow_mut().write(
+                                *id,
+                                (*address).try_into().unwrap(),
+                                content,
+                                *non_temporal,
+                            );
                         }
-                        "clflush" => {
-                            mem.clflush(*id, *address);
+                        PmemTraceEntry::Fence { .. } => {
+                            // A fence persists all flushed cachelines. For crash image
+                            // generation, we still need to see these flushed lines, so
+                            // defer the flush until the next iteration.
+                            deferred_fence = Some(*id);
                         }
-                        m => {
-                            bail!("unknown flush mnemonic {}", m);
+                        PmemTraceEntry::Flush {
+                            mnemonic, address, ..
+                        } => {
+                            let mut mem = self.mem.borrow_mut();
+                            match mnemonic.as_ref() {
+                                "clwb" | "clflushopt" => {
+                                    mem.clwb((*address).try_into().unwrap());
+                                }
+                                "clflush" => {
+                                    mem.clflush(*id, (*address).try_into().unwrap());
+                                }
+                                m => {
+                                    bail!("unknown flush mnemonic {}", m);
+                                }
+                            }
                         }
+                        PmemTraceEntry::Clflush { address, .. } => {
+                            let mut mem = self.mem.borrow_mut();
+                            mem.clflush(*id, (*address).try_into().unwrap());
+                        }
+                        PmemTraceEntry::Clflushopt { address, .. }
+                        | PmemTraceEntry::Clwb { address, .. } => {
+                            let mut mem = self.mem.borrow_mut();
+                            mem.clwb((*address).try_into().unwrap());
+                        }
+                        PmemTraceEntry::Read { .. } => {}
+                        PmemTraceEntry::Wbinvd => {}
                     }
                 }
                 _ => {}
-            };
+            }
             entry
         })
     }
@@ -729,9 +744,13 @@ impl GenericCrashImageGenerator {
                 TraceEntry::Hypercall { action, .. } if action == "success" => {
                     success = true;
                 }
-                TraceEntry::Read { address, size, .. } => {
-                    accessed.access_range(address..(address + size));
-                }
+                TraceEntry::Pmem { event, .. } => match event {
+                    PmemTraceEntry::Read { address, size, .. } => {
+                        let usizeadress = address as usize;
+                        accessed.access_range(usizeadress..(usizeadress + size));
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -977,44 +996,11 @@ impl GenericCrashImageGenerator {
         for entry in processed_trace {
             let trace_entry = entry?;
             match trace_entry.clone() {
-                TraceEntry::Flush { id, metadata, .. }
-                    if matches!(
-                        self.generator_options.algorithm,
-                        CrashImageGenerator::FailurePointTree
-                    ) =>
-                {
-                    if current_writes && within_checkpoint_range(last_hypercall_checkpoint) {
-                        self.insert_crash_image(
-                            id,
-                            &mut replayer_mem.borrow_mut(),
-                            last_hypercall_checkpoint,
-                            Some(metadata.kernel_stacktrace),
-                        )?;
-                        current_writes = false;
-                        fences_or_flushes_with_writes += 1;
-                    }
-                }
-                TraceEntry::Fence { id, metadata, .. } => {
-                    if current_writes && within_checkpoint_range(last_hypercall_checkpoint) {
-                        self.insert_crash_image(
-                            id,
-                            &mut replayer_mem.borrow_mut(),
-                            last_hypercall_checkpoint,
-                            Some(metadata.kernel_stacktrace),
-                        )?;
-                        current_writes = false;
-                        fences_or_flushes_with_writes += 1;
-                    }
-                }
-                TraceEntry::Write { .. } => {
-                    current_writes = true;
-                }
                 TraceEntry::Hypercall {
                     id, action, value, ..
                 } => match action.as_ref() {
                     "checkpoint" => {
-                        last_hypercall_checkpoint =
-                            value.parse().context("invalid checkpoint value")?;
+                        last_hypercall_checkpoint = isize::from(value);
                         match checkpoint_ids.entry(last_hypercall_checkpoint) {
                             Entry::Vacant(e) => {
                                 e.insert(id);
@@ -1044,7 +1030,49 @@ impl GenericCrashImageGenerator {
                     }
                     _ => {}
                 },
-                _ => {}
+                TraceEntry::Pmem { id, event } => match event {
+                    PmemTraceEntry::Flush { metadata, .. }
+                    | PmemTraceEntry::Clflush { metadata, .. }
+                    | PmemTraceEntry::Clflushopt { metadata, .. }
+                    | PmemTraceEntry::Clwb { metadata, .. } => {
+                        if matches!(
+                            self.generator_options.algorithm,
+                            CrashImageGenerator::FailurePointTree
+                        ) {
+                            if current_writes && within_checkpoint_range(last_hypercall_checkpoint)
+                            {
+                                self.insert_crash_image(
+                                    id,
+                                    &mut replayer_mem.borrow_mut(),
+                                    last_hypercall_checkpoint,
+                                    Some(metadata.kernel_stacktrace),
+                                )?;
+                                current_writes = false;
+                                fences_or_flushes_with_writes += 1;
+                            }
+                        }
+                    }
+                    PmemTraceEntry::Fence { metadata, .. } => {
+                        if current_writes && within_checkpoint_range(last_hypercall_checkpoint) {
+                            self.insert_crash_image(
+                                id,
+                                &mut replayer_mem.borrow_mut(),
+                                last_hypercall_checkpoint,
+                                Some(metadata.kernel_stacktrace),
+                            )?;
+                            current_writes = false;
+                            fences_or_flushes_with_writes += 1;
+                        }
+                    }
+                    PmemTraceEntry::Write { .. } => {
+                        current_writes = true;
+                    }
+                    PmemTraceEntry::Read { .. } => {}
+                    PmemTraceEntry::Wbinvd => {} // Flushes are only considered when using the FailurePointTree, as the QEMU Tracer does not support a stacktrace (yet), we ignore them here
+                },
+                TraceEntry::Nvme { event, .. } => {
+                    bail!("NVMe events are not supported yet: {:?}", event);
+                }
             }
         }
 

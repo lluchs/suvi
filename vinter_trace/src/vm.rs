@@ -78,7 +78,7 @@ impl TraceVM {
             //trace_what: match trace_config.trace_type {
             trace_what: {
                 //    TraceType::Analyse => {
-                let mut opts = TraceOption::Checkpoint.into();
+                let mut opts = TraceOption::Hypercall.into();
                 if vm_config.vm.run_on_pmem {
                     opts |= pmem_trace_what;
                 }

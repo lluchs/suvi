@@ -9,6 +9,7 @@ use itertools::Itertools;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 extern crate alloc;
 use alloc::sync::Arc;
+use vinter_common::trace::PmemTraceEntry;
 
 use std::sync::mpsc::channel;
 
@@ -150,14 +151,21 @@ async fn main() -> Result<()> {
             let mut reader = BufReader::new(f);
             for entry in replayer.process_trace(&mut reader) {
                 match entry? {
-                    TraceEntry::Fence { id, .. } if detail_fences.contains(&id) => {
-                        let mem = mem.borrow();
-                        println!("fence id {}", id);
-                        for (line_number, line) in mem.dirty_lines.iter() {
-                            println!("  line {}", line_number);
-                            println!("{}", pad_lines(&format!("{}", line), 4));
+                    TraceEntry::Pmem { id, event } => match event {
+                        PmemTraceEntry::Fence { .. } => {
+                            if detail_fences.contains(&id) {
+                                {
+                                    let mem = mem.borrow();
+                                    println!("fence id {}", id);
+                                    for (line_number, line) in mem.dirty_lines.iter() {
+                                        println!("  line {}", line_number);
+                                        println!("{}", pad_lines(&format!("{}", line), 4));
+                                    }
+                                }
+                            }
                         }
-                    }
+                        _ => {}
+                    },
                     _ => {}
                 }
             }

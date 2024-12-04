@@ -2,11 +2,11 @@ use crossbeam_channel::{select, Receiver};
 use std::collections::VecDeque;
 use std::io::Write;
 
-use vinter_common::trace::{NvmeEvent, PmemEvent, QEMUTraceEntry, TraceWriter};
+use vinter_common::trace::{NvmeTraceEntry, PmemTraceEntry, TraceEntry, TraceWriter};
 
 #[derive(Debug)]
 pub enum TraceMessage {
-    Pmem(PmemEvent),
+    Pmem(PmemTraceEntry),
     NvmeFlush,
     PciNvmeBlkRead {
         req: u64,
@@ -34,7 +34,7 @@ pub enum TraceMessage {
     PciNvmeEnqueueReqCompletion {
         req: u64,
     },
-    Checkpoint {
+    Hypercall {
         value: u8,
     },
 }
@@ -48,12 +48,12 @@ struct NvmeConsolidateInfo {
 
 struct TraceQueue<W: Write> {
     tail_id: usize,
-    queue: VecDeque<QEMUTraceEntry>,
+    queue: VecDeque<TraceEntry>,
     consolidate: VecDeque<NvmeConsolidateInfo>, // entries are ordered by id
     trace_out: TraceWriter<W>,
 }
 
-fn write_entry<W: Write>(entry: QEMUTraceEntry, dst: &mut W) {
+fn write_entry<W: Write>(entry: TraceEntry, dst: &mut W) {
     if cfg!(vinter_trace_debug = "entry") {
         println!("{:?}", entry);
     } else {
@@ -68,7 +68,7 @@ impl<W: Write> TraceQueue<W> {
         id - (self.tail_id - self.queue.len())
     }
 
-    fn insert_complete(&mut self, entry: QEMUTraceEntry) {
+    fn insert_complete(&mut self, entry: TraceEntry) {
         if self.queue.len() == 0 {
             write_entry(entry, &mut self.trace_out);
         } else {
@@ -77,7 +77,7 @@ impl<W: Write> TraceQueue<W> {
         self.tail_id += 1;
     }
 
-    fn insert_incomplete(&mut self, entry: QEMUTraceEntry, req: u64) {
+    fn insert_incomplete(&mut self, entry: TraceEntry, req: u64) {
         self.queue.push_back(entry);
         self.consolidate.push_back(NvmeConsolidateInfo {
             id: self.tail_id,
@@ -88,31 +88,37 @@ impl<W: Write> TraceQueue<W> {
     }
 
     fn insert(&mut self, msg: TraceMessage) {
-        let id64 = self.tail_id as u64;
         match msg {
-            TraceMessage::Checkpoint { value } => {
-                self.insert_complete(QEMUTraceEntry::Checkpoint { id: id64, value });
+            TraceMessage::Hypercall { value } => {
+                self.insert_complete(TraceEntry::Hypercall {
+                    id: self.tail_id,
+                    value,
+                    action: String::new(),
+                });
             }
             TraceMessage::Pmem(event) => {
-                self.insert_complete(QEMUTraceEntry::Pmem { id: id64, event });
+                self.insert_complete(TraceEntry::Pmem {
+                    id: self.tail_id,
+                    event,
+                });
             }
             TraceMessage::NvmeFlush => {
-                self.insert_complete(QEMUTraceEntry::Nvme {
-                    id: id64,
-                    event: NvmeEvent::Flush,
+                self.insert_complete(TraceEntry::Nvme {
+                    id: self.tail_id,
+                    event: NvmeTraceEntry::Flush,
                 });
             }
             TraceMessage::PciNvmeBlkRead { req, offset } => {
-                let entry = QEMUTraceEntry::Nvme {
-                    id: id64,
-                    event: NvmeEvent::Read { offset, length: 0 },
+                let entry = TraceEntry::Nvme {
+                    id: self.tail_id,
+                    event: NvmeTraceEntry::Read { offset, length: 0 },
                 };
                 self.insert_incomplete(entry, req);
             }
             TraceMessage::PciNvmeBlkWrite { req, offset } => {
-                let entry = QEMUTraceEntry::Nvme {
-                    id: id64,
-                    event: NvmeEvent::Write {
+                let entry: TraceEntry = TraceEntry::Nvme {
+                    id: self.tail_id,
+                    event: NvmeTraceEntry::Write {
                         offset,
                         length: 0,
                         data: Vec::new(),
@@ -135,10 +141,10 @@ impl<W: Write> TraceQueue<W> {
             } => {
                 if let Some(info) = self.consolidate.iter().find(|x| x.dbs == dbs) {
                     match self.queue.get_mut(self.queue_index(info.id)).unwrap() {
-                        QEMUTraceEntry::Nvme {
+                        TraceEntry::Nvme {
                             id: _,
                             event:
-                                NvmeEvent::Read {
+                                NvmeTraceEntry::Read {
                                     offset: _,
                                     length: length_ref,
                                 },
@@ -157,10 +163,10 @@ impl<W: Write> TraceQueue<W> {
             } => {
                 if let Some(info) = self.consolidate.iter().find(|x| x.dbs == dbs) {
                     match self.queue.get_mut(self.queue_index(info.id)).unwrap() {
-                        QEMUTraceEntry::Nvme {
+                        TraceEntry::Nvme {
                             id: _,
                             event:
-                                NvmeEvent::Write {
+                                NvmeTraceEntry::Write {
                                     offset: _,
                                     length: length_ref,
                                     data: data_ref,
