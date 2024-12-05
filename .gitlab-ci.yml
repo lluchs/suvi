@@ -9,4 +9,4 @@ stages:
 build-job:
   stage: build
   script:
-    - "nix build -L '.?submodules=1#suvi'"
+    - "nix build -L ."

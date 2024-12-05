@@ -3,11 +3,14 @@ set -e
 set -o pipefail
 set -x
 
-# Disable all plugins, then enable selected plugins.
-sed -i 's/^\w/#\0/' panda/panda/plugins/config.panda
-for plugin in callstack_instr osi osi_linux; do
-  sed -i 's/^#\('$plugin'\)$/\1/' panda/panda/plugins/config.panda
-done
+if ! [[ -d panda ]]; then
+  git clone https://github.com/panda-re/panda
+  git -C panda checkout v1.8.55
+fi
+
+# Set our plugin configuration.
+rm panda/panda/plugins/config.panda
+ln -s ../../../config.panda panda/panda/plugins/config.panda
 
 sed -i 's/std=c++11/std=c++17/' panda/rules.mak
 
