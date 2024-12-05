@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use vinter_common::{
-    CrashImage, CrashImageHash, CrashMetadata, CrashPersistenceType, HeuristicState, SemanticState,
-    SemanticStateHash, Test,
+    CrashImage, CrashImageHash, CrashMetadata, CrashPersistenceType, HeuristicState, IncludeNT,
+    SemanticState, SemanticStateHash, Test,
 };
 
 fn diff(file1: &Path, file2: &Path) {
@@ -162,6 +162,46 @@ impl ResultAnalyzer {
         })
     }
 
+    /// Check whether any states would benefit from additional partial NT store analysis.
+    /// A state is NT store dependent if it first appears at a fence only with NT stores included.
+    fn find_nt_dependent_states(&self) -> Vec<(&SemanticState, Vec<&CrashMetadata>)> {
+        self.semantic_states
+            .values()
+            .filter_map(|state| {
+                // Find the earliest fence by collecting all crashes and filtering.
+                let crashes: Vec<&CrashMetadata> = state
+                    .originating_images
+                    .iter()
+                    .flat_map(|image| self.crash_images[image].originating_crashes.iter())
+                    .collect();
+                let first_fence = crashes
+                    .iter()
+                    .map(|crash| crash.fence_id)
+                    .reduce(std::cmp::min)
+                    .expect("semantic state with no originating crashes");
+                let first_crashes: Vec<&CrashMetadata> = crashes
+                    .into_iter()
+                    .filter(|crash| crash.fence_id == first_fence)
+                    .collect();
+                // Output state if all collected crashes have NT stores.
+                if first_crashes
+                    .iter()
+                    .all(|crash| match crash.persistence_type {
+                        CrashPersistenceType::FullyPersisted { include_nt, .. }
+                        | CrashPersistenceType::StrictSubsetPersisted { include_nt, .. } => {
+                            matches!(include_nt, IncludeNT::Partial | IncludeNT::Full)
+                        }
+                        _ => false,
+                    })
+                {
+                    Some((state, first_crashes))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
     fn sorted_semantic_state_paths<'a>(
         &'a self,
         hashes: impl Iterator<Item = SemanticStateHash>,
@@ -220,12 +260,17 @@ impl ResultAnalyzer {
         }
     }
 
-    pub fn analyze(&self, diff: bool, verbose: bool) -> Result<()> {
+    /// Print a user-readable header for the analyzed test case.
+    pub fn print_header(&self) {
         println!("{} {}", "Test:".bold(), self.test_name.bold());
         println!("");
 
         println!("Command: {}", self.test.trace_cmd_suffix);
         println!("");
+    }
+
+    /// Analyze crash consistency properties of each checkpoint.
+    pub fn analyze_checkpoints(&self, diff: bool, verbose: bool) -> Result<()> {
         let (checkpoint_start, checkpoint_end) = self.test.checkpoint_range.unwrap();
 
         let mut checkpoint_states: HashMap<isize, BTreeSet<SemanticStateHash>> = HashMap::new();
@@ -470,5 +515,20 @@ impl ResultAnalyzer {
         }
 
         Ok(())
+    }
+
+    /// Analyze whether images with partial NT stores should be generated.
+    pub fn analyze_nt(&self) {
+        let nt_states = self.find_nt_dependent_states();
+        println!(
+            "{}",
+            format!("{} NT-dependent states", nt_states.len()).bold()
+        );
+        for (state, crashes) in &nt_states {
+            println!("{} with crashes:", self.format_state_hash(&state.hash));
+            for crash in crashes {
+                println!(" - fence {} {:?}", crash.fence_id, crash.persistence_type);
+            }
+        }
     }
 }

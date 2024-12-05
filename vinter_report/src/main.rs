@@ -158,7 +158,10 @@ fn main() -> Result<()> {
             if rename_states {
                 ra.rename_states()?;
             }
-            ra.analyze(diff, verbose)?;
+            ra.print_header();
+            ra.analyze_checkpoints(diff, verbose)?;
+            println!();
+            ra.analyze_nt();
         }
     }
     Ok(())
