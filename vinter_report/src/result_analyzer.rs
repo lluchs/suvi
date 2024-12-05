@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
-
 use colored::Colorize;
+use itertools::Itertools;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -163,40 +163,39 @@ impl ResultAnalyzer {
     }
 
     /// Check whether any states would benefit from additional partial NT store analysis.
-    /// A state is NT store dependent if it first appears at a fence only with NT stores included.
+    /// A state is NT store dependent if it appears at any fence only with NT stores included.
     fn find_nt_dependent_states(&self) -> Vec<(&SemanticState, Vec<&CrashMetadata>)> {
         self.semantic_states
             .values()
             .filter_map(|state| {
-                // Find the earliest fence by collecting all crashes and filtering.
+                // Collect all crashes for this state, sorted by fence id.
                 let crashes: Vec<&CrashMetadata> = state
                     .originating_images
                     .iter()
                     .flat_map(|image| self.crash_images[image].originating_crashes.iter())
+                    .sorted_by_key(|crash| crash.fence_id)
                     .collect();
-                let first_fence = crashes
+                // Create chunks per fence id and look for NT-only chunks.
+                let all_nt_crashes: Vec<&CrashMetadata> = crashes
                     .iter()
-                    .map(|crash| crash.fence_id)
-                    .reduce(std::cmp::min)
-                    .expect("semantic state with no originating crashes");
-                let first_crashes: Vec<&CrashMetadata> = crashes
+                    .chunk_by(|crash| crash.fence_id)
                     .into_iter()
-                    .filter(|crash| crash.fence_id == first_fence)
-                    .collect();
-                // Output state if all collected crashes have NT stores.
-                if first_crashes
-                    .iter()
-                    .all(|crash| match crash.persistence_type {
-                        CrashPersistenceType::FullyPersisted { include_nt, .. }
-                        | CrashPersistenceType::StrictSubsetPersisted { include_nt, .. } => {
-                            matches!(include_nt, IncludeNT::Partial | IncludeNT::Full)
-                        }
-                        _ => false,
+                    .map(|(_, chunk)| chunk.copied().collect::<Vec<&CrashMetadata>>())
+                    .filter(|chunk| {
+                        chunk.iter().all(|crash| match crash.persistence_type {
+                            CrashPersistenceType::FullyPersisted { include_nt, .. }
+                            | CrashPersistenceType::StrictSubsetPersisted { include_nt, .. } => {
+                                matches!(include_nt, IncludeNT::Partial | IncludeNT::Full)
+                            }
+                            _ => false,
+                        })
                     })
-                {
-                    Some((state, first_crashes))
-                } else {
+                    .flatten()
+                    .collect();
+                if all_nt_crashes.is_empty() {
                     None
+                } else {
+                    Some((state, all_nt_crashes))
                 }
             })
             .collect()
@@ -518,17 +517,54 @@ impl ResultAnalyzer {
     }
 
     /// Analyze whether images with partial NT stores should be generated.
-    pub fn analyze_nt(&self) {
+    pub fn analyze_nt(&self, verbose: bool) -> Result<()> {
         let nt_states = self.find_nt_dependent_states();
         println!(
             "{}",
             format!("{} NT-dependent states", nt_states.len()).bold()
         );
         for (state, crashes) in &nt_states {
-            println!("{} with crashes:", self.format_state_hash(&state.hash));
-            for crash in crashes {
-                println!(" - fence {} {:?}", crash.fence_id, crash.persistence_type);
+            println!("{}", self.format_state_hash(&state.hash));
+            if verbose {
+                println!(" └ with crashes at:");
+                for crash in crashes {
+                    println!(
+                        "    - fence {} {:?}",
+                        crash.fence_id, crash.persistence_type
+                    );
+                }
+            }
+            for fence_id in crashes.iter().map(|crash| crash.fence_id).unique() {
+                println!(
+                    " └ other states at fence {}: {}",
+                    fence_id,
+                    self.semantic_states
+                        .values()
+                        .filter(|s| s.hash != state.hash)
+                        .filter(|state| {
+                            state.originating_images.iter().any(|image_hash| {
+                                self.crash_images[image_hash]
+                                    .originating_crashes
+                                    .iter()
+                                    .any(|crash| crash.fence_id == fence_id)
+                            })
+                        })
+                        .map(|state| self.format_state_hash(&state.hash))
+                        .join(", ")
+                )
             }
         }
+
+        // Write results to a file to be picked up by a re-run of the crash image generator.
+        let crashes: Vec<&CrashMetadata> = nt_states
+            .iter()
+            .map(|(_, crashes)| crashes.iter())
+            .flatten()
+            .copied()
+            .collect();
+        let file = File::create(self.results_path.join("nt_crashes.yml"))
+            .context("could not create nt_crashes.yml")?;
+        serde_yaml::to_writer(&file, &crashes).context("failed writing nt_crashes.yml")?;
+        Ok(())
     }
 }

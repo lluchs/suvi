@@ -10,12 +10,12 @@ anyhow.workspace = true
 bitvec.workspace = true
 blake3.workspace = true
 clap.workspace = true
+itertools.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 tempfile.workspace = true
 fastrand = "2.0"
-itertools = "0.12.1"
 num_cpus = "1.16.0"
 tokio = {version = "1.37.0", features = ["full"]}
 futures-lite = "2.3.0"

@@ -161,7 +161,7 @@ fn main() -> Result<()> {
             ra.print_header();
             ra.analyze_checkpoints(diff, verbose)?;
             println!();
-            ra.analyze_nt();
+            ra.analyze_nt(verbose)?;
         }
     }
     Ok(())
