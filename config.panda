@@ -1,0 +1,6 @@
+# List of plugins to build
+
+callstack_instr
+hw_proc_id
+osi
+osi_linux

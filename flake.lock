@@ -21,6 +21,57 @@
         "type": "github"
       }
     },
+    "globset": {
+      "inputs": {
+        "nixpkgs-lib": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1729844927,
+        "narHash": "sha256-nBkQx23jgpGPk3aU2KcqJCoYvzjsKEjWBePmc2z8N3k=",
+        "owner": "pdtpartners",
+        "repo": "globset",
+        "rev": "eb9d9e64b7ab0a64c34ba4a5a990b66506401c35",
+        "type": "github"
+      },
+      "original": {
+        "owner": "pdtpartners",
+        "repo": "globset",
+        "type": "github"
+      }
+    },
+    "libosi-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1728766783,
+        "narHash": "sha256-J1PD5pIYRK1tdIo4llhm/n3aa+bg066yrKNAx6zN1WE=",
+        "owner": "panda-re",
+        "repo": "libosi",
+        "rev": "8b1d9f172d58761b646d2bc43fdcde1d0227f479",
+        "type": "github"
+      },
+      "original": {
+        "owner": "panda-re",
+        "repo": "libosi",
+        "type": "github"
+      }
+    },
+    "nix-filter": {
+      "locked": {
+        "lastModified": 1731533336,
+        "narHash": "sha256-oRam5PS1vcrr5UPgALW0eo1m/5/pls27Z/pabHNy2Ms=",
+        "owner": "numtide",
+        "repo": "nix-filter",
+        "rev": "f7653272fd234696ae94229839a99b73c9ab7de0",
+        "type": "github"
+      },
+      "original": {
+        "owner": "numtide",
+        "repo": "nix-filter",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1725634671,
@@ -37,10 +88,66 @@
         "type": "github"
       }
     },
+    "nixpkgs-wireshark": {
+      "locked": {
+        "lastModified": 1654613154,
+        "narHash": "sha256-Kqpik8NNIzErNoeiQc6FS9F7RMVuG9ykZzVkL+Z7nXg=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "e93823409f9e6b8e878edf060b430a14353a28f9",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "e93823409f9e6b8e878edf060b430a14353a28f9",
+        "type": "github"
+      }
+    },
+    "panda": {
+      "inputs": {
+        "libosi-src": "libosi-src",
+        "nix-filter": "nix-filter",
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "nixpkgs-wireshark": "nixpkgs-wireshark",
+        "panda-config": "panda-config"
+      },
+      "locked": {
+        "lastModified": 1733417595,
+        "narHash": "sha256-shv/f/qp+lAN2rtGMLu2IlnAULVK2AzTBe+q/ckxqm4=",
+        "owner": "lluchs",
+        "repo": "panda",
+        "rev": "624ab104d7dd59fc661f74b80eb8054d60b5bfe2",
+        "type": "github"
+      },
+      "original": {
+        "owner": "lluchs",
+        "ref": "flake",
+        "repo": "panda",
+        "type": "github"
+      }
+    },
+    "panda-config": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1,
+        "narHash": "sha256-AvkHgRrSF6axo/zA1Wt4wpTnwgzjdKORJ8AQLy81FK0=",
+        "path": "./config.panda",
+        "type": "path"
+      },
+      "original": {
+        "path": "./config.panda",
+        "type": "path"
+      }
+    },
     "root": {
       "inputs": {
         "fenix": "fenix",
-        "nixpkgs": "nixpkgs"
+        "globset": "globset",
+        "nixpkgs": "nixpkgs",
+        "panda": "panda"
       }
     },
     "rust-analyzer-src": {

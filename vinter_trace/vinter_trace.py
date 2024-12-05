@@ -2,6 +2,7 @@
 
 import argparse
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -33,12 +34,17 @@ class PersistentMemoryTracer(ContextManager):
             disk_arg = ['-drive', 'format=raw,file=' + disk + ',id=x0,if=none',
                         '-device', 'virtio-blk-pci,drive=x0,bus=pci.0']
 
+        plugin_path = None
+        if os.getenv('PANDA_DIR'):
+            plugin_path = f"{os.getenv('PANDA_DIR')}/x86_64-softmmu/panda/plugins"
+
         print('Initializing Panda', flush=True)
         self.panda = pandare.Panda(arch='x86_64',
                                    mem=vm['mem'],
                                    expect_prompt=vm['prompt'],
                                    serial_kwargs={'unansi': False},
                                    qcow=qcow,
+                                   plugin_path=plugin_path,
                                    extra_args=[
                                        *(vm['qemu_args'] or []),
                                        '-kernel', relative_path(vm['kernel']),
