@@ -6,9 +6,10 @@ use anyhow::Result;
 use bitvec::array::BitArray;
 use bitvec::bitarr;
 use bitvec::order::Lsb0;
+use itertools::Itertools;
 use memory_image::{MemoryImage, MemoryImageMmap};
 use serde::Serialize;
-use vinter_common::{CrashPersistenceType, IncludeNT};
+use vinter_common::{CrashMetadata, CrashPersistenceType, IncludeNT};
 
 use crate::config::{CacheMode, CrashImageGeneratorOptions};
 use crate::set::random_subsets_limit;
@@ -139,6 +140,8 @@ struct NTStores {
     data: [u8; 64],
     /// Bit vector with validity of each byte in data.
     valid: u64,
+    /// The individual stores to this line as (offset, data), for partial NT images.
+    stores: Vec<(usize, Box<[u8]>)>,
 }
 
 /// An item in a sequence of stores to a single cache line.
@@ -175,6 +178,7 @@ impl NTStores {
             line_number,
             data: [0; 64],
             valid: 0,
+            stores: Vec::new(),
         }
     }
 
@@ -183,6 +187,7 @@ impl NTStores {
         let end = offset + data.len();
         assert!(end <= CACHELINE_SIZE);
         self.data[offset..end].copy_from_slice(data);
+        self.stores.push((offset, Box::from(data)));
 
         let mut overwrite = false;
         for i in offset..end {
@@ -190,6 +195,42 @@ impl NTStores {
             self.valid |= 1u64 << i;
         }
         overwrite
+    }
+
+    /// Returns the indices of all stores that were accessed.
+    fn accessed_store_idx(&self, accessed: &AccessedMemory) -> Vec<usize> {
+        self.stores
+            .iter()
+            .enumerate()
+            .filter(|&(_, (offset, store))| {
+                let start = *offset;
+                let end = start + store.len();
+                accessed
+                    .lines
+                    .get(&self.line_number)
+                    .map(|accessed_bytes| accessed_bytes[start..end].any())
+                    .unwrap_or(false)
+            })
+            .map(|tuple| tuple.0)
+            .collect()
+    }
+
+    /// Create a new NTStores that applies stores until the nth store on top of base_data.
+    /// The returned NTStores will always overwrite all 64 bytes, allowing reuse of one image.
+    fn as_partial(&self, base_data: &[u8], n: usize) -> NTStores {
+        let mut data: [u8; 64] = base_data.try_into().unwrap();
+        let stores: Vec<(usize, Box<[u8]>)> = self.stores.iter().cloned().take(n).collect();
+        for (offset, store) in &stores {
+            let start = *offset;
+            let end = start + store.len();
+            data[start..end].copy_from_slice(store);
+        }
+        NTStores {
+            line_number: self.line_number,
+            data,
+            valid: u64::MAX,
+            stores,
+        }
     }
 }
 
@@ -375,12 +416,12 @@ pub struct Warning {
 
 /// Size of a x86 cache line.
 pub const CACHELINE_SIZE: usize = 64;
-/// Size of chunks evicted from WC buffers. See Intel manual Vol. 3A, §12.3.1
-const WC_CHUNK_SIZE: usize = 8;
 
 pub struct X86PersistentMemory {
     pub image: MemoryImageMmap,
     options: CrashImageGeneratorOptions,
+    /// Places where partial NT images should be generated.
+    nt_crashes: Option<HashMap<usize, Vec<CrashMetadata>>>,
     /// Counter for global ordering of cached writes.
     write_counter: u64,
     /// Value of `write_counter` at the last fence.
@@ -391,10 +432,22 @@ pub struct X86PersistentMemory {
 }
 
 impl X86PersistentMemory {
-    pub fn new(image: MemoryImageMmap, options: CrashImageGeneratorOptions) -> Result<Self> {
+    pub fn new(
+        image: MemoryImageMmap,
+        options: CrashImageGeneratorOptions,
+        nt_crashes: Option<Vec<CrashMetadata>>,
+    ) -> Result<Self> {
+        let nt_crashes = nt_crashes.map(|n| {
+            n.into_iter()
+                .chunk_by(|crash| crash.fence_id)
+                .into_iter()
+                .map(|(fence_id, group)| (fence_id, group.collect_vec()))
+                .collect()
+        });
         Ok(X86PersistentMemory {
             image,
             options,
+            nt_crashes,
             write_counter: 0,
             fenced_until: 0,
             dirty_lines: HashMap::new(),
@@ -407,6 +460,7 @@ impl X86PersistentMemory {
         Ok(X86PersistentMemory {
             image: self.image.try_clone()?,
             options: self.options.clone(),
+            nt_crashes: self.nt_crashes.clone(),
             write_counter: self.write_counter,
             fenced_until: self.fenced_until,
             dirty_lines: self.dirty_lines.clone(),
@@ -622,18 +676,66 @@ impl X86PersistentMemory {
                 }
                 nt_subset_gen.yield_images(Some(i), IncludeNT::Full, &mut yield_image)?;
 
-                // TODO
-                // Now mutate the image by removing random parts of the write, simulating 8 byte WC chunks.
-                // let mutate_bitvec = random_bitvec(rng, trailing_nt_stores.len() * WC_CHUNK_SIZE);
-                // for idx in mutate_bitvec.iter_ones() {
-                //     let line_idx = idx / WC_CHUNK_SIZE;
-                //     let chunk_idx = idx % WC_CHUNK_SIZE;
-                //     let chunk_addr = line_idx * CACHELINE_SIZE + chunk_idx * WC_CHUNK_SIZE;
-                //     let mem_range = chunk_addr..(chunk_addr + WC_CHUNK_SIZE);
-                //     nt_image[mem_range.clone()].copy_from_slice(&image[mem_range]);
-                //     nt_dirty_lines.insert(line_idx);
-                // }
-                // nt_subset_gen.yield_images(Some(i), IncludeNT::Partial, yield_image);
+                // Should we generate partial images at this particular crash?
+                if let Some(crashes) = self.nt_crashes.as_ref().and_then(|m| m.get(&trace_id)) {
+                    let nt_subsets = crashes
+                        .iter()
+                        .filter_map(|crash| match &crash.persistence_type {
+                            CrashPersistenceType::StrictSubsetPersisted {
+                                write_limit: Some(write_limit),
+                                persisted_lines,
+                                ..
+                            } if *write_limit == i => persisted_lines.as_ref(),
+                            CrashPersistenceType::FullyPersisted {
+                                persisted_lines, ..
+                            } if i == stores.len() - 1 => Some(persisted_lines),
+                            _ => None,
+                        })
+                        .map(|lines| HashSet::<usize>::from_iter(lines.iter().copied()))
+                        .collect_vec();
+                    if !nt_subsets.is_empty() {
+                        // Remove pending NT stores that are not part of the subsets.
+                        let nt_stores = trailing_nt_stores
+                            .values()
+                            .filter(|&(nt, _last)| {
+                                nt_subsets
+                                    .iter()
+                                    .any(|subset| subset.contains(&nt.line_number))
+                            })
+                            .map(|&(nt, last)| {
+                                (nt, last, subset_gen.read_latest_line(nt.line_number))
+                            })
+                            .collect_vec();
+                        // Apply partial NT lines to exactly the indicated subsets.
+                        let mut nt_subset_gen = subset_gen.with_groups(nt_subsets)?;
+                        for multi_idx in nt_stores
+                            .iter()
+                            .map(|&(nt, ..)| {
+                                // Always include "no stores" for each line.
+                                std::iter::once(0).chain(
+                                    nt.accessed_store_idx(&accessed_lines)
+                                        .into_iter()
+                                        .map(|idx| idx + 1),
+                                )
+                            })
+                            .multi_cartesian_product()
+                        {
+                            for (n, (nt, last, base_data)) in
+                                multi_idx.into_iter().zip(nt_stores.iter())
+                            {
+                                nt_subset_gen.apply_store(
+                                    &nt.as_partial(base_data, n),
+                                    *last && n == nt.stores.len(),
+                                )?;
+                            }
+                            nt_subset_gen.yield_images(
+                                Some(i),
+                                IncludeNT::Partial,
+                                &mut yield_image,
+                            )?;
+                        }
+                    }
+                }
             }
         }
         Ok(())
@@ -753,6 +855,9 @@ impl SubsetGen {
                 store.apply_to(&mut g.image);
                 if last {
                     g.dirty_lines.remove(&line_number);
+                } else {
+                    // Make sure that a line that is not last is included (for partial NT stores).
+                    g.dirty_lines.insert(line_number);
                 }
                 g.dirty = true;
                 new_groups.push(g);
@@ -765,6 +870,19 @@ impl SubsetGen {
         Ok(())
     }
 
+    /// Read the latest contents of the given cache line.
+    fn read_latest_line(&self, line_number: usize) -> [u8; 64] {
+        // Find a group that includes the line number, or use the first group.
+        let group = self
+            .groups
+            .iter()
+            .find(|group| group.lines.iter().any(|lines| lines.contains(&line_number)))
+            .unwrap_or_else(|| self.groups.first().unwrap());
+        let start = line_number * CACHELINE_SIZE;
+        let end = start + CACHELINE_SIZE;
+        group.image[start..end].try_into().unwrap()
+    }
+
     fn yield_images(
         &mut self,
         write_limit: Option<usize>,
@@ -773,6 +891,10 @@ impl SubsetGen {
     ) -> Result<()> {
         for group in self.groups.iter_mut().filter(|g| g.dirty) {
             group.dirty = false;
+            if group.dirty_lines.is_empty() {
+                // Looks like we ended up with a fully persisted image, which was already generated before.
+                continue;
+            }
             group.image.memoize_hash();
             yield_image(
                 &group.image,
@@ -808,6 +930,28 @@ impl SubsetGen {
             modified_lines: HashSet::new(),
             cloned_idx: HashSet::new(),
         }
+    }
+
+    /// Create a clone that only includes groups with the given lines.
+    fn with_groups(&self, subset_lines: Vec<HashSet<usize>>) -> Result<SubsetGen> {
+        let mut new_groups = Vec::new();
+        for group in &self.groups {
+            let filtered = group
+                .lines
+                .iter()
+                .filter(|&l1| subset_lines.iter().any(|l2| l1 == l2))
+                .cloned()
+                .collect_vec();
+            if !filtered.is_empty() {
+                let mut new_group = group.try_clone()?;
+                new_group.lines = filtered;
+                new_groups.push(new_group);
+            }
+        }
+        Ok(SubsetGen {
+            groups: new_groups,
+            mode: self.mode,
+        })
     }
 }
 

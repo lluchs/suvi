@@ -56,6 +56,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_below_limit() {
+        let vec = vec![1, 2];
+        let mut rng = fastrand::Rng::with_seed(0);
+        let subsets = random_subsets_limit(&mut rng, 2, &vec);
+        assert_eq!(&subsets, &[vec![1], vec![2], vec![1, 2]]);
+    }
+
+    #[test]
     fn test_random_subsets() {
         let vec = vec![1, 2, 3, 4, 5];
         let mut rng = fastrand::Rng::with_seed(0);

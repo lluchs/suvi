@@ -898,13 +898,21 @@ impl GenericCrashImageGenerator {
             orig_img = Some(File::open(&orig_str)?);
         }
 
+        let nt_crashes: Option<Vec<CrashMetadata>> =
+            if let Ok(file) = File::open(self.output_dir.join("nt_crashes.yaml")) {
+                writeln!(&self.log, "Applying nt_crashes.yaml")?;
+                Some(serde_yaml::from_reader(&file).context("reading nt_crashes.yaml")?)
+            } else {
+                None
+            };
+
         // unwrap: PMEM size will always fit in u64/usize
         let image = MemoryImageMmap::new_from_orig(
             &self.output_dir,
             self.vm_config.vm.pmem_len.try_into().unwrap(),
             orig_img,
         )?;
-        let mem = X86PersistentMemory::new(image, self.generator_options.clone())?;
+        let mem = X86PersistentMemory::new(image, self.generator_options.clone(), nt_crashes)?;
         let mut replayer = MemoryReplayer::new(mem);
 
         // grab a reference to the memory so that we can access it while processing the trace

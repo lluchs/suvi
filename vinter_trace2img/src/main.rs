@@ -124,7 +124,7 @@ async fn main() -> Result<()> {
         } => {
             let image = MemoryImageMmap::new_in(&output.parent().unwrap(), pmem_len)?;
             let options = CrashImageGeneratorOptions::default();
-            let mem = X86PersistentMemory::new(image, options)?;
+            let mem = X86PersistentMemory::new(image, options, None)?;
             let mut replayer = MemoryReplayer::new(mem);
             let f = File::open(trace).context("could not open trace file")?;
             let mut reader = BufReader::new(f);

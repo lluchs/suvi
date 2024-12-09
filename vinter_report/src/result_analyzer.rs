@@ -562,9 +562,9 @@ impl ResultAnalyzer {
             .flatten()
             .copied()
             .collect();
-        let file = File::create(self.results_path.join("nt_crashes.yml"))
-            .context("could not create nt_crashes.yml")?;
-        serde_yaml::to_writer(&file, &crashes).context("failed writing nt_crashes.yml")?;
+        let file = File::create(self.results_path.join("nt_crashes.yaml"))
+            .context("could not create nt_crashes.yaml")?;
+        serde_yaml::to_writer(&file, &crashes).context("failed writing nt_crashes.yaml")?;
         Ok(())
     }
 }
