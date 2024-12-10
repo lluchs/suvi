@@ -1740,6 +1740,7 @@ dependencies = [
  "anyhow",
  "bitvec",
  "clap",
+ "colored",
  "fastrand",
  "futures-executor",
  "futures-lite",

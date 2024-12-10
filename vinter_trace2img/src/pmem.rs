@@ -1,11 +1,13 @@
 use std::cmp::{max, min};
 use std::collections::{HashMap, HashSet};
+use std::fmt::Display;
 use std::ops::Range;
 
 use anyhow::Result;
 use bitvec::array::BitArray;
 use bitvec::bitarr;
 use bitvec::order::Lsb0;
+use colored::Colorize;
 use itertools::Itertools;
 use memory_image::{MemoryImage, MemoryImageMmap};
 use serde::Serialize;
@@ -385,6 +387,105 @@ impl DirtyCacheLine {
     }
 }
 
+struct DisplayLine([Option<u8>; 64]);
+
+impl DisplayLine {
+    fn new() -> DisplayLine {
+        DisplayLine([None; 64])
+    }
+
+    fn display_store(
+        &mut self,
+        f: &mut std::fmt::Formatter<'_>,
+        offset: usize,
+        value: &[u8],
+    ) -> std::fmt::Result {
+        let DisplayLine(line) = self;
+        macro_rules! print_state {
+            ($range:expr) => {
+                for state in line[$range].iter() {
+                    if let Some(byte) = state {
+                        write!(f, "{}", format!("{:02x}", byte))?;
+                    } else {
+                        write!(f, "{}", "__".bright_black())?;
+                    }
+                }
+            };
+        }
+        print_state!(0..offset);
+        for (state, &byte) in line[offset..].iter_mut().zip(value.iter()) {
+            *state = Some(byte);
+            write!(f, "{}", format!("{:02x}", byte).bright_red())?;
+        }
+        print_state!((offset + value.len())..line.len());
+        Ok(())
+    }
+}
+
+impl Display for DirtyCacheLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut display_line = DisplayLine::new();
+        let max_counter = self
+            .stores
+            .iter()
+            .map(|seq_store| seq_store.counter())
+            .max()
+            .unwrap_or(0);
+        let counter_width = max_counter.ilog10() as usize + 1;
+        let print_cached = |f: &mut std::fmt::Formatter<'_>,
+                            display_line: &mut DisplayLine,
+                            cached: &CachedStore| {
+            let offset = cached.address % CACHELINE_SIZE;
+            write!(
+                f,
+                "   offset {:>2} counter {:width$} data ",
+                offset,
+                cached.counter,
+                width = counter_width
+            )?;
+            display_line.display_store(f, offset, &cached.value)?;
+            writeln!(f, "")?;
+            Ok(())
+        };
+        let print_nt =
+            |f: &mut std::fmt::Formatter<'_>, display_line: &mut DisplayLine, nt: &NTStores| {
+                for (offset, value) in nt.stores.iter() {
+                    write!(
+                        f,
+                        "NT offset {:>2}         {:width$} data ",
+                        offset,
+                        "",
+                        width = counter_width
+                    )?;
+                    display_line.display_store(f, *offset, value)?;
+                    writeln!(f, "")?;
+                }
+                Ok(())
+            };
+        for (i, seq_store) in self.stores.iter().enumerate() {
+            if self.flushed_index > 0 && i == self.flushed_index {
+                writeln!(f, "Flush")?;
+            }
+            match seq_store {
+                SeqStore::CachedStore(cached) => {
+                    print_cached(f, &mut display_line, cached)?;
+                }
+                SeqStore::NTStores(nt) => {
+                    print_nt(f, &mut display_line, nt)?;
+                }
+                SeqStore::CachedThenNT(cached, nt) => {
+                    print_cached(f, &mut display_line, cached)?;
+                    print_nt(f, &mut display_line, nt)?;
+                }
+            }
+        }
+        if self.stores.len() == self.flushed_index {
+            writeln!(f, "Flush")?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(PartialEq, Eq, Hash, Clone, Copy, Debug, Serialize)]
 pub enum WarningType {
     /// The trace contained clflush, whose ordering is not supported.
@@ -568,7 +669,7 @@ impl X86PersistentMemory {
         let mut lines: Vec<(&usize, &DirtyCacheLine)> = self.dirty_lines.iter().collect();
         lines.sort_by_key(|(line_number, _)| *line_number);
         for (line_number, line) in lines {
-            println!("unpersisted line {}:\n  {:?}", *line_number, line);
+            println!("unpersisted line {}:\n{}", *line_number, line);
         }
     }
 

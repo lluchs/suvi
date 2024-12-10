@@ -1,13 +1,15 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Write};
 use std::path::PathBuf;
 use std::time::Instant;
 
 use futures_executor::{ThreadPool, ThreadPoolBuilder};
+use itertools::Itertools;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 extern crate alloc;
 use alloc::sync::Arc;
+use vinter_common::trace::TraceEntry;
 use vinter_trace2img::config::{CacheMode, CrashImageGenerator, CrashImageGeneratorOptions};
 
 use std::sync::mpsc::channel;
@@ -38,6 +40,9 @@ enum Commands {
         /// size of PMEM area
         #[clap(long)]
         pmem_len: usize,
+        /// print state at these fences
+        #[clap(long)]
+        detail_fences: Vec<usize>,
         /// include unpersisted lines in output
         #[clap(long)]
         include_unpersisted: bool,
@@ -46,7 +51,7 @@ enum Commands {
         trace: PathBuf,
         /// output file for PMEM contents
         #[clap(value_parser)]
-        output: PathBuf,
+        output: Option<PathBuf>,
     },
 
     /// Analyze a program based on a VM definition YAML file.
@@ -111,6 +116,13 @@ struct JSONData {
     total_ms: u128,
 }
 
+/// Add n spaces of padding to each line in s.
+fn pad_lines(s: &str, n: usize) -> String {
+    s.split("\n")
+        .map(|line| format!("{:width$}{}", "", line, width = n))
+        .join("\n")
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -118,27 +130,42 @@ async fn main() -> Result<()> {
     match cli.command {
         Commands::ProcessTrace {
             pmem_len,
+            detail_fences,
             include_unpersisted,
             trace,
             output,
         } => {
-            let image = MemoryImageMmap::new_in(&output.parent().unwrap(), pmem_len)?;
+            let image = MemoryImageMmap::new_in(&trace.parent().unwrap(), pmem_len)?;
             let options = CrashImageGeneratorOptions::default();
             let mem = X86PersistentMemory::new(image, options, None)?;
             let mut replayer = MemoryReplayer::new(mem);
+            let mem = replayer.mem.clone();
+            let detail_fences: HashSet<usize> = detail_fences.into_iter().collect();
             let f = File::open(trace).context("could not open trace file")?;
             let mut reader = BufReader::new(f);
             for entry in replayer.process_trace(&mut reader) {
-                entry?;
+                match entry? {
+                    TraceEntry::Fence { id, .. } if detail_fences.contains(&id) => {
+                        let mem = mem.borrow();
+                        println!("fence id {}", id);
+                        for (line_number, line) in mem.dirty_lines.iter() {
+                            println!("  line {}", line_number);
+                            println!("{}", pad_lines(&format!("{}", line), 4));
+                        }
+                    }
+                    _ => {}
+                }
             }
             let mut mem = replayer.mem.borrow_mut();
             mem.print_unpersisted();
             if include_unpersisted {
                 mem.persist_unpersisted();
             }
-            let mut out = File::create(output).context("could not create output file")?;
-            out.write(mem.memory_content())
-                .context("could not write output file")?;
+            if let Some(path) = output {
+                let mut out = File::create(path).context("could not create output file")?;
+                out.write(mem.memory_content())
+                    .context("could not write output file")?;
+            }
         }
         Commands::Analyze {
             vm_config,
