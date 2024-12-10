@@ -720,8 +720,8 @@ impl X86PersistentMemory {
                             })
                             .multi_cartesian_product()
                         {
-                            for (n, (nt, last, base_data)) in
-                                multi_idx.into_iter().zip(nt_stores.iter())
+                            for (&n, (nt, last, base_data)) in
+                                multi_idx.iter().zip(nt_stores.iter())
                             {
                                 nt_subset_gen.apply_store(
                                     &nt.as_partial(base_data, n),
@@ -730,7 +730,13 @@ impl X86PersistentMemory {
                             }
                             nt_subset_gen.yield_images(
                                 Some(i),
-                                IncludeNT::Partial,
+                                IncludeNT::Partial {
+                                    write_limits: multi_idx
+                                        .iter()
+                                        .zip(nt_stores.iter())
+                                        .map(|(&n, (nt, ..))| (nt.line_number, n))
+                                        .collect(),
+                                },
                                 &mut yield_image,
                             )?;
                         }
@@ -902,7 +908,7 @@ impl SubsetGen {
                     vec![CrashPersistenceType::StrictSubsetPersisted {
                         persisted_lines: None,
                         write_limit,
-                        include_nt,
+                        include_nt: include_nt.clone(),
                         dirty_lines: group.dirty_lines.iter().copied().collect(),
                     }]
                 } else {
@@ -912,7 +918,7 @@ impl SubsetGen {
                         .map(|lines| CrashPersistenceType::StrictSubsetPersisted {
                             persisted_lines: Some(lines.iter().copied().collect()),
                             write_limit,
-                            include_nt,
+                            include_nt: include_nt.clone(),
                             dirty_lines: group.dirty_lines.iter().copied().collect(),
                         })
                         .collect()

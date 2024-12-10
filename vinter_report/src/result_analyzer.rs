@@ -183,9 +183,11 @@ impl ResultAnalyzer {
                     .map(|(_, chunk)| chunk.copied().collect::<Vec<&CrashMetadata>>())
                     .filter(|chunk| {
                         chunk.iter().all(|crash| match crash.persistence_type {
-                            CrashPersistenceType::FullyPersisted { include_nt, .. }
-                            | CrashPersistenceType::StrictSubsetPersisted { include_nt, .. } => {
-                                matches!(include_nt, IncludeNT::Partial | IncludeNT::Full)
+                            CrashPersistenceType::FullyPersisted { ref include_nt, .. }
+                            | CrashPersistenceType::StrictSubsetPersisted {
+                                ref include_nt, ..
+                            } => {
+                                matches!(include_nt, IncludeNT::Partial { .. } | IncludeNT::Full)
                             }
                             _ => false,
                         })

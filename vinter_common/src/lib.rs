@@ -1,4 +1,4 @@
-use std::cmp::Ordering;
+use std::{cmp::Ordering, collections::BTreeMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -65,12 +65,15 @@ impl FPTBug {
 }
 
 /// Does this image include NT stores?
-#[derive(PartialEq, PartialOrd, Eq, Ord, Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(PartialEq, PartialOrd, Eq, Ord, Debug, Clone, Serialize, Deserialize)]
 pub enum IncludeNT {
     /// No NT stores included.
     None,
-    /// Partial NT stores included, simulating eviction in arbitrary 8 byte chunks.
-    Partial,
+    /// Partial NT stores included.
+    Partial {
+        /// How many NT stores to each line are included?
+        write_limits: BTreeMap<usize, usize>,
+    },
     /// All NT stores included.
     Full,
 }
