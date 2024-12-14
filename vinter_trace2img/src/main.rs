@@ -4,6 +4,7 @@ use std::io::{BufReader, Write};
 use std::path::PathBuf;
 use std::time::Instant;
 
+use colored::Colorize;
 use futures_executor::{ThreadPool, ThreadPoolBuilder};
 use itertools::Itertools;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -18,12 +19,12 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 
-use vinter_common::Mmss;
+use vinter_common::{CrashImage, CrashImageHash, CrashPersistenceType, HeuristicState, Mmss};
 
 use memory_image::MemoryImageMmap;
 use vinter_trace2img::{
-    GenericCrashImageGenerator, MemoryReplayer, PartialRerunConfig, WarningType,
-    X86PersistentMemory,
+    AccessedMemory, DisplayDirtyCacheLine, GenericCrashImageGenerator, MemoryReplayer,
+    PartialRerunConfig, WarningType, X86PersistentMemory,
 };
 
 #[derive(Parser)]
@@ -141,16 +142,78 @@ async fn main() -> Result<()> {
             let mut replayer = MemoryReplayer::new(mem);
             let mem = replayer.mem.clone();
             let detail_fences: HashSet<usize> = detail_fences.into_iter().collect();
-            let f = File::open(trace).context("could not open trace file")?;
+            let dir = trace.parent().unwrap();
+            // Find heuristic images to mark read lines in the output later.
+            let fence_to_heuristic_image: Option<HashMap<usize, CrashImageHash>> =
+                if let Ok(crash_images_file) = File::open(dir.join("crash_images/index.yaml")) {
+                    let crash_images: HashMap<CrashImageHash, CrashImage> =
+                        serde_yaml::from_reader(&crash_images_file)
+                            .context("Unable to parse crash_images/index.yaml")?;
+                    Some(
+                        crash_images
+                            .into_values()
+                            .filter(|crash_image| {
+                                matches!(
+                                    crash_image.heuristic,
+                                    HeuristicState::HeuristicApplied { .. }
+                                )
+                            })
+                            .flat_map(|crash_image| {
+                                crash_image
+                                    .originating_crashes
+                                    .iter()
+                                    .filter(|crash| {
+                                        matches!(
+                                            crash.persistence_type,
+                                            CrashPersistenceType::FullyPersisted { .. }
+                                        )
+                                    })
+                                    .map(|crash| (crash.fence_id, crash_image.hash.clone()))
+                                    .collect_vec()
+                            })
+                            .collect(),
+                    )
+                } else {
+                    None
+                };
+            let f = File::open(&trace).context("could not open trace file")?;
             let mut reader = BufReader::new(f);
             for entry in replayer.process_trace(&mut reader) {
                 match entry? {
                     TraceEntry::Fence { id, .. } if detail_fences.contains(&id) => {
-                        let mem = mem.borrow();
                         println!("fence id {}", id);
+                        // Try to read heuristic result to show in output below.
+                        let accessed = if let Some(file) = fence_to_heuristic_image
+                            .as_ref()
+                            .and_then(|map| map.get(&id))
+                            .and_then(|hash| {
+                                File::open(dir.join(format!("recovery_traces/{}.bin", hash))).ok()
+                            }) {
+                            let (success, accessed) =
+                                AccessedMemory::from_trace(BufReader::new(file))?;
+                            if !success {
+                                println!("  {}", "recovery tracing failey".yellow());
+                            }
+                            accessed
+                        } else {
+                            AccessedMemory::new()
+                        };
+                        let mem = mem.borrow();
                         for (line_number, line) in mem.dirty_lines.iter() {
                             println!("  line {}", line_number);
-                            println!("{}", pad_lines(&format!("{}", line), 4));
+                            println!(
+                                "{}",
+                                pad_lines(
+                                    &format!(
+                                        "{}",
+                                        DisplayDirtyCacheLine {
+                                            line,
+                                            accessed: accessed.lines.get(&line_number).copied()
+                                        }
+                                    ),
+                                    4
+                                )
+                            );
                         }
                     }
                     _ => {}

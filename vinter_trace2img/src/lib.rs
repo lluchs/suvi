@@ -10,7 +10,6 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use config::{CrashImageGenerator, CrashImageGeneratorOptions};
-use pmem::AccessedMemory;
 use tempdir::TempDir;
 
 use futures_executor::ThreadPool;
@@ -32,7 +31,9 @@ use vinter_common::{
 mod set;
 
 mod pmem;
-pub use pmem::{WarningType, X86PersistentMemory, CACHELINE_SIZE};
+pub use pmem::{
+    AccessedMemory, DisplayDirtyCacheLine, WarningType, X86PersistentMemory, CACHELINE_SIZE,
+};
 
 pub mod config;
 
@@ -669,21 +670,9 @@ impl GenericCrashImageGenerator {
         hash: &CrashImageHash,
         mem: &X86PersistentMemory,
     ) -> Result<AccessedMemory> {
-        let mut success = false;
-        let mut accessed = AccessedMemory::new();
         let trace_path = self.trace_recovery(hash).context("recovery trace failed")?;
         let trace_file = File::open(trace_path).context("could not open recovery trace file")?;
-        for entry in trace::parse_trace_file_bin(BufReader::new(trace_file)) {
-            match entry? {
-                TraceEntry::Hypercall { action, .. } if action == "success" => {
-                    success = true;
-                }
-                TraceEntry::Read { address, size, .. } => {
-                    accessed.access_range(address..(address + size));
-                }
-                _ => {}
-            }
-        }
+        let (success, accessed) = AccessedMemory::from_trace(BufReader::new(trace_file))?;
         if !success {
             if !self.fail_recovery_silent {
                 // Ignore errors here, state extraction will most likely also fail later on.

@@ -1,17 +1,19 @@
 use std::cmp::{max, min};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
+use std::io::BufRead;
 use std::ops::Range;
 
 use anyhow::Result;
 use bitvec::array::BitArray;
 use bitvec::bitarr;
 use bitvec::order::Lsb0;
-use colored::Colorize;
+use colored::{ColoredString, Colorize};
 use itertools::Itertools;
 use memory_image::{MemoryImage, MemoryImageMmap};
 use serde::Serialize;
-use vinter_common::{CrashMetadata, CrashPersistenceType, IncludeNT};
+use vinter_common::trace::TraceEntry;
+use vinter_common::{trace, CrashMetadata, CrashPersistenceType, IncludeNT};
 
 use crate::config::{CacheMode, CrashImageGeneratorOptions};
 use crate::set::random_subsets_limit;
@@ -19,7 +21,7 @@ use crate::set::random_subsets_limit;
 /// A set of bytes that were accessed by stores.
 #[derive(Clone, Debug)]
 pub struct AccessedMemory {
-    lines: HashMap<usize, BitArray<[u64; 1]>>,
+    pub lines: HashMap<usize, BitArray<[u64; 1]>>,
 }
 
 /// Converts a range of addresses to pairs of (line number, range within that line).
@@ -47,6 +49,25 @@ impl AccessedMemory {
         AccessedMemory {
             lines: HashMap::new(),
         }
+    }
+
+    /// Initialize from a trace file.
+    /// Returns whether tracing was successful and the accessed memory.
+    pub fn from_trace<R: BufRead>(file: R) -> Result<(bool, AccessedMemory)> {
+        let mut success = false;
+        let mut accessed = AccessedMemory::new();
+        for entry in trace::parse_trace_file_bin(file) {
+            match entry? {
+                TraceEntry::Hypercall { action, .. } if action == "success" => {
+                    success = true;
+                }
+                TraceEntry::Read { address, size, .. } => {
+                    accessed.access_range(address..(address + size));
+                }
+                _ => {}
+            }
+        }
+        Ok((success, accessed))
     }
 
     /// Initialize with all given cache lines accessed.
@@ -387,11 +408,17 @@ impl DirtyCacheLine {
     }
 }
 
-struct DisplayLine([Option<u8>; 64]);
+struct DisplayLine {
+    line: [Option<u8>; 64],
+    accessed: Option<BitArray<[u64; 1]>>,
+}
 
 impl DisplayLine {
-    fn new() -> DisplayLine {
-        DisplayLine([None; 64])
+    fn new(accessed: Option<BitArray<[u64; 1]>>) -> DisplayLine {
+        DisplayLine {
+            line: [None; 64],
+            accessed,
+        }
     }
 
     fn display_store(
@@ -400,32 +427,45 @@ impl DisplayLine {
         offset: usize,
         value: &[u8],
     ) -> std::fmt::Result {
-        let DisplayLine(line) = self;
+        let line = &mut self.line;
+        let accessed = |off: usize, s: ColoredString| {
+            if let Some(true) = self.accessed.map(|bits| bits[off]) {
+                s.on_cyan()
+            } else {
+                s
+            }
+        };
         macro_rules! print_state {
             ($range:expr) => {
-                for state in line[$range].iter() {
+                for (off, state) in $range.zip(line[$range].iter()) {
                     if let Some(byte) = state {
-                        write!(f, "{}", format!("{:02x}", byte))?;
+                        write!(f, "{}", accessed(off, format!("{:02x}", byte).into()))?;
                     } else {
-                        write!(f, "{}", "__".bright_black())?;
+                        write!(f, "{}", accessed(off, "__".bright_black()))?;
                     }
                 }
             };
         }
         print_state!(0..offset);
-        for (state, &byte) in line[offset..].iter_mut().zip(value.iter()) {
+        for ((off, state), &byte) in (offset..).zip(line[offset..].iter_mut()).zip(value.iter()) {
             *state = Some(byte);
-            write!(f, "{}", format!("{:02x}", byte).bright_red())?;
+            write!(f, "{}", accessed(off, format!("{:02x}", byte).bright_red()))?;
         }
         print_state!((offset + value.len())..line.len());
         Ok(())
     }
 }
 
-impl Display for DirtyCacheLine {
+pub struct DisplayDirtyCacheLine<'a> {
+    pub line: &'a DirtyCacheLine,
+    pub accessed: Option<BitArray<[u64; 1]>>,
+}
+
+impl Display for DisplayDirtyCacheLine<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut display_line = DisplayLine::new();
+        let mut display_line = DisplayLine::new(self.accessed);
         let max_counter = self
+            .line
             .stores
             .iter()
             .map(|seq_store| seq_store.counter())
@@ -462,8 +502,8 @@ impl Display for DirtyCacheLine {
                 }
                 Ok(())
             };
-        for (i, seq_store) in self.stores.iter().enumerate() {
-            if self.flushed_index > 0 && i == self.flushed_index {
+        for (i, seq_store) in self.line.stores.iter().enumerate() {
+            if self.line.flushed_index > 0 && i == self.line.flushed_index {
                 writeln!(f, "Flush")?;
             }
             match seq_store {
@@ -479,10 +519,20 @@ impl Display for DirtyCacheLine {
                 }
             }
         }
-        if self.stores.len() == self.flushed_index {
+        if self.line.stores.len() == self.line.flushed_index {
             writeln!(f, "Flush")?;
         }
         Ok(())
+    }
+}
+
+impl Display for DirtyCacheLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        DisplayDirtyCacheLine {
+            line: self,
+            accessed: None,
+        }
+        .fmt(f)
     }
 }
 
