@@ -31,11 +31,6 @@ pub enum PmemTraceEntry {
         mnemonic: String,
         metadata: Metadata,
     },
-    Flush {
-        mnemonic: String,
-        address: u64,
-        metadata: Metadata,
-    },
     Clflush {
         mnemonic: String,
         address: u64,
@@ -122,7 +117,6 @@ impl TraceEntry {
             TraceEntry::Pmem { id, event } => match event {
                 PmemTraceEntry::Write { .. } => IDTraceEntry::Write { id: *id },
                 PmemTraceEntry::Fence { .. } => IDTraceEntry::Fence { id: *id },
-                PmemTraceEntry::Flush { .. } => IDTraceEntry::Flush { id: *id },
                 PmemTraceEntry::Clflush { .. } => IDTraceEntry::Clflush { id: *id },
                 PmemTraceEntry::Clflushopt { .. } => IDTraceEntry::Clflushopt { id: *id },
                 PmemTraceEntry::Clwb { .. } => IDTraceEntry::Clwb { id: *id },

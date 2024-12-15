@@ -291,8 +291,7 @@ impl BeginWhere {
                 PmemTraceEntry::Clflush { .. }
                 | PmemTraceEntry::Clflushopt { .. }
                 | PmemTraceEntry::Clwb { .. }
-                | PmemTraceEntry::Wbinvd
-                | PmemTraceEntry::Flush { .. } => {
+                | PmemTraceEntry::Wbinvd => {
                     if self.flush {
                         self.enable_all();
                     }
@@ -590,12 +589,12 @@ fn init() -> Result<TracerState> {
             let rbx = panda::regs::get_reg(cpu_state, PandaReg::RBX);
             let rcx = panda::regs::get_reg(cpu_state, PandaReg::RCX);
             let action = cpu_state.mem_read_string(rbx);
-            let valuestring = cpu_state
-            .mem_read_string(rcx);
+            let valuestring = cpu_state.mem_read_string(rcx);
             let value = if valuestring.parse::<u8>().is_ok() {
-            valuestring.parse()
-                .context("invalid hypercall value")
-                .unwrap()
+                valuestring
+                    .parse()
+                    .context("invalid hypercall value")
+                    .unwrap()
             } else {
                 0
             };

@@ -20,7 +20,10 @@ pub struct TraceFilter {
     pub read: bool,
     pub write: bool,
     pub fence: bool,
-    pub flush: bool,
+    pub clflush: bool,
+    pub clflushopt: bool,
+    pub clwb: bool,
+    pub wbinvd: bool,
     pub hypercall: bool,
 }
 
@@ -30,7 +33,10 @@ impl TraceFilter {
             read: initial_value,
             write: initial_value,
             fence: initial_value,
-            flush: initial_value,
+            clflush: initial_value,
+            clflushopt: initial_value,
+            clwb: initial_value,
+            wbinvd: initial_value,
             hypercall: initial_value,
         }
     }
@@ -38,7 +44,10 @@ impl TraceFilter {
         self.read = new_value;
         self.write = new_value;
         self.fence = new_value;
-        self.flush = new_value;
+        self.clflush = new_value;
+        self.clflushopt = new_value;
+        self.clwb = new_value;
+        self.wbinvd = new_value;
         self.hypercall = new_value;
     }
 }
@@ -188,7 +197,22 @@ impl TraceAnalyzer {
                         tf.fence = true;
                     }
                     "flush" => {
-                        tf.flush = true;
+                        tf.clflush = true;
+                        tf.clflushopt = true;
+                        tf.clwb = true;
+                        tf.wbinvd = true;
+                    }
+                    "clflush" => {
+                        tf.clflush = true;
+                    }
+                    "clflushopt" => {
+                        tf.clflushopt = true;
+                    }
+                    "clwb" => {
+                        tf.clwb = true;
+                    }
+                    "wbinvd" => {
+                        tf.wbinvd = true;
                     }
                     "hypercall" => {
                         tf.hypercall = true;
@@ -296,32 +320,68 @@ impl TraceAnalyzer {
                         mnemonic,
                         address,
                         metadata,
-                    }
-                    | PmemTraceEntry::Clflushopt {
-                        mnemonic,
-                        address,
-                        metadata,
-                    }
-                    | PmemTraceEntry::Clwb {
-                        mnemonic,
-                        address,
-                        metadata,
-                    }
-                    | PmemTraceEntry::Flush {
-                        address,
-                        mnemonic,
-                        metadata,
-                        ..
                     } => {
                         let usizeaddress = address.try_into().unwrap();
-                        if trace_filter.flush && filter_lines(usizeaddress) {
-                            print_trace_line(id, "Flush", Some(usizeaddress), Some(&mnemonic));
+                        if trace_filter.clflush && filter_lines(usizeaddress) {
+                            print_trace_line(
+                                id,
+                                "Flush (Clflush)",
+                                Some(usizeaddress),
+                                Some(&mnemonic),
+                            );
 
                             let mut stacktrace = String::new();
                             get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
                             print!("{}", stacktrace);
 
                             have_fenced_instr = true;
+                        }
+                    }
+                    PmemTraceEntry::Clflushopt {
+                        mnemonic,
+                        address,
+                        metadata,
+                    } => {
+                        let usizeaddress = address.try_into().unwrap();
+                        if trace_filter.clflushopt && filter_lines(usizeaddress) {
+                            print_trace_line(
+                                id,
+                                "Flush (Clflushopt)",
+                                Some(usizeaddress),
+                                Some(&mnemonic),
+                            );
+
+                            let mut stacktrace = String::new();
+                            get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
+                            print!("{}", stacktrace);
+
+                            have_fenced_instr = true;
+                        }
+                    }
+                    PmemTraceEntry::Clwb {
+                        mnemonic,
+                        address,
+                        metadata,
+                    } => {
+                        let usizeaddress = address.try_into().unwrap();
+                        if trace_filter.clwb && filter_lines(usizeaddress) {
+                            print_trace_line(
+                                id,
+                                "Flush (Clwb)",
+                                Some(usizeaddress),
+                                Some(&mnemonic),
+                            );
+
+                            let mut stacktrace = String::new();
+                            get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
+                            print!("{}", stacktrace);
+
+                            have_fenced_instr = true;
+                        }
+                    }
+                    PmemTraceEntry::Wbinvd => {
+                        if trace_filter.wbinvd {
+                            print_trace_line(id, "Flush (Wbinvd)", None, None);
                         }
                     }
                     PmemTraceEntry::Read {
@@ -340,9 +400,6 @@ impl TraceAnalyzer {
                             );
                             print_content(&content);
                         }
-                    }
-                    PmemTraceEntry::Wbinvd => {
-                        // Do nothing with that for now
                     }
                 },
                 TraceEntry::Nvme { event, .. } => {
@@ -514,12 +571,6 @@ impl TraceAnalyzer {
                         mnemonic,
                         address,
                         metadata,
-                    }
-                    | PmemTraceEntry::Flush {
-                        mnemonic,
-                        address,
-                        metadata,
-                        ..
                     } => {
                         if last_hypercall_checkpoint >= 0 {
                             ta_entries += 1;
@@ -563,8 +614,7 @@ impl TraceAnalyzer {
                 match entry {
                     TraceEntry::Pmem { event, .. } => match event {
                         PmemTraceEntry::Write { metadata, .. }
-                        | PmemTraceEntry::Fence { metadata, .. }
-                        | PmemTraceEntry::Flush { metadata, .. } => {
+                        | PmemTraceEntry::Fence { metadata, .. } => {
                             if verbose {
                                 writeln!(formatted_output_string, "  - {:?}", entry).unwrap();
                             } else {

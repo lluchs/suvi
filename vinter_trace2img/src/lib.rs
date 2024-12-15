@@ -82,22 +82,6 @@ impl MemoryReplayer {
                             // defer the flush until the next iteration.
                             deferred_fence = Some(*id);
                         }
-                        PmemTraceEntry::Flush {
-                            mnemonic, address, ..
-                        } => {
-                            let mut mem = self.mem.borrow_mut();
-                            match mnemonic.as_ref() {
-                                "clwb" | "clflushopt" => {
-                                    mem.clwb((*address).try_into().unwrap());
-                                }
-                                "clflush" => {
-                                    mem.clflush(*id, (*address).try_into().unwrap());
-                                }
-                                m => {
-                                    bail!("unknown flush mnemonic {}", m);
-                                }
-                            }
-                        }
                         PmemTraceEntry::Clflush { address, .. } => {
                             let mut mem = self.mem.borrow_mut();
                             mem.clflush(*id, (*address).try_into().unwrap());
@@ -1031,8 +1015,7 @@ impl GenericCrashImageGenerator {
                     _ => {}
                 },
                 TraceEntry::Pmem { id, event } => match event {
-                    PmemTraceEntry::Flush { metadata, .. }
-                    | PmemTraceEntry::Clflush { metadata, .. }
+                    PmemTraceEntry::Clflush { metadata, .. }
                     | PmemTraceEntry::Clflushopt { metadata, .. }
                     | PmemTraceEntry::Clwb { metadata, .. } => {
                         if matches!(
