@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 
 use vinter_common::trace::{
-    new_trace_writer_bin, Metadata, PmemTraceEntry, TcgPluginConfig, TraceOption,
+    new_trace_writer_bin, Metadata, PmemTraceEntry, QEMUBeginWhere, TcgPluginConfig, TraceOption,
 };
 
 mod qemu_plugin_bindings;
@@ -57,10 +57,10 @@ lazy_static! {
 
     static ref WRITER_THREAD: Mutex<Option<WriterThread>> = Mutex::new(None);
 }
-static CONFIG: OnceLock<TcgPluginConfig> = OnceLock::new();
+static mut CONFIG: OnceLock<TcgPluginConfig> = OnceLock::new();
 
 fn get_conf() -> &'static TcgPluginConfig {
-    &CONFIG.get().unwrap()
+    unsafe { &CONFIG.get().unwrap() }
 }
 
 fn send_msg(msg: TraceMessage) {
@@ -72,6 +72,16 @@ fn send_msg(msg: TraceMessage) {
         .trace_send
         .send(msg)
         .expect("failed send to writer thread");
+}
+
+fn should_trace(opt: TraceOption) -> bool {
+    if get_conf().trace_what.contains(opt) {
+        return unsafe {
+            CONFIG.get_mut().unwrap().begin_where.should_trace(opt)
+        };
+    } else {
+        return false;
+    }
 }
 
 #[no_mangle]
@@ -128,7 +138,7 @@ extern "C" fn my_vcpu_mem_cb(
             initialize_pmem_area();
         }
 
-        if conf.trace_what.contains(TraceOption::Hypercall) {
+        if should_trace(TraceOption::Hypercall) {
             send_msg(TraceMessage::Hypercall { value });
         }
         return;
@@ -174,8 +184,8 @@ extern "C" fn my_vcpu_mem_cb(
             nt: is_nt,
         } => {
             let is_store = unsafe { qp::qemu_plugin_mem_is_store(info) };
-            if (is_store && conf.trace_what.contains(TraceOption::PmemWrite))
-                || (!is_store && conf.trace_what.contains(TraceOption::PmemRead))
+            if (is_store && should_trace(TraceOption::PmemWrite))
+                || (!is_store && should_trace(TraceOption::PmemRead))
             {
                 let nb = unsafe { 1usize << qp::qemu_plugin_mem_size_shift(info) };
                 let mut buf: Vec<u8> = Vec::with_capacity(nb);
@@ -217,8 +227,6 @@ extern "C" fn my_vcpu_mem_cb(
 // branching inside the callbacks
 
 fn hook_insn(insn: *mut qp::QemuPluginInsn) {
-    let conf = get_conf();
-
     let data = unsafe {
         let dataptr = qp::qemu_plugin_insn_data(insn) as *const u8;
         let datasize = qp::qemu_plugin_insn_size(insn);
@@ -253,18 +261,16 @@ fn hook_insn(insn: *mut qp::QemuPluginInsn) {
     let disas = decoded_insn.to_string();
 
     let maybe_exec_udat = match decoded_insn.mnemonic() {
-        Mnemonic::Wbinvd => conf.trace_what.contains(TraceOption::PmemFlush).then(|| {
+        Mnemonic::Wbinvd => should_trace(TraceOption::PmemFlush).then(|| {
             Box::new(UserdataExec::Wbinvd {
                 disas: disas.clone(),
             })
         }),
-        Mnemonic::Mfence | Mnemonic::Sfence => {
-            conf.trace_what.contains(TraceOption::PmemFence).then(|| {
-                Box::new(UserdataExec::Fence {
-                    disas: disas.clone(),
-                })
+        Mnemonic::Mfence | Mnemonic::Sfence => should_trace(TraceOption::PmemFence).then(|| {
+            Box::new(UserdataExec::Fence {
+                disas: disas.clone(),
             })
-        }
+        }),
         _ => None,
     };
 
@@ -280,25 +286,20 @@ fn hook_insn(insn: *mut qp::QemuPluginInsn) {
         USERDATA_EXEC_VEC.lock().unwrap().push(exec_udat);
     }
 
-    let trace_rw = conf.trace_what.contains(TraceOption::PmemRead)
-        || conf.trace_what.contains(TraceOption::PmemWrite);
+    let trace_rw = should_trace(TraceOption::PmemRead) || should_trace(TraceOption::PmemWrite);
     // we do some filtering of mem events inside the callback, because we don't know at this point (and QEMU is weird)
     let maybe_mem_udat = match decoded_insn.mnemonic() {
         _ if this_is_checkpoint => Some(Box::new(UserdataMem::Hypercall)), // always checkpoint,
         // because we use it
         // for pmem init
-        Mnemonic::Clflush => conf
-            .trace_what
-            .contains(TraceOption::PmemFlush)
-            .then(|| Box::new(UserdataMem::Clflush { disas })),
-        Mnemonic::Clflushopt => conf
-            .trace_what
-            .contains(TraceOption::PmemFlush)
+        Mnemonic::Clflush => {
+            should_trace(TraceOption::PmemFlush).then(|| Box::new(UserdataMem::Clflush { disas }))
+        }
+        Mnemonic::Clflushopt => should_trace(TraceOption::PmemFlush)
             .then(|| Box::new(UserdataMem::Clflushopt { disas })),
-        Mnemonic::Clwb => conf
-            .trace_what
-            .contains(TraceOption::PmemFlush)
-            .then(|| Box::new(UserdataMem::Clwb { disas })),
+        Mnemonic::Clwb => {
+            should_trace(TraceOption::PmemFlush).then(|| Box::new(UserdataMem::Clwb { disas }))
+        }
         Mnemonic::Movntdq
         | Mnemonic::Movntdqa
         | Mnemonic::Movnti
@@ -409,6 +410,7 @@ pub extern "C" fn qemu_plugin_install(
         pmem_len: 0,
         pmem_base_image_path: None,
         trace_what: EnumSet::empty(),
+        begin_where: QEMUBeginWhere::none(),
         out_trace_file: String::new(),
     };
     for arg in args {
@@ -431,6 +433,22 @@ pub extern "C" fn qemu_plugin_install(
                         Err(()) => panic!("unknown trace_what argument: {}", arg),
                     }
                 }
+            }
+            "begin_where" => {
+                let begin_where_args: Vec<&str> = value.split("/").collect();
+                let mut begin_where = QEMUBeginWhere::none();
+                for arg in begin_where_args {
+                    match arg {
+                        "any" => begin_where.enable_all(),
+                        _ => match TraceOption::from_qemu_str(arg) {
+                            Ok(opt) => {
+                                begin_where.enable(opt).unwrap();
+                            }
+                            Err(()) => panic!("unknown begin_where argument: {}", arg),
+                        },
+                    }
+                }
+                conf.begin_where = begin_where;
             }
             "pmem_base_image_path" => {
                 conf.pmem_base_image_path = Some(value.to_string());
@@ -456,7 +474,7 @@ pub extern "C" fn qemu_plugin_install(
     let trace_out = new_trace_writer_bin(
         File::create(&conf.out_trace_file).expect("could not open out_trace_file"),
     );
-    CONFIG.set(conf).expect("could not set config");
+    unsafe { CONFIG.set(conf).expect("could not set config") };
 
     // create writer thread
     let (trace_send, trace_recv) = crossbeam_channel::unbounded::<TraceMessage>();
@@ -508,7 +526,7 @@ pub extern "C" fn vinter_trace_pci_nvme_io_cmd(
     _opcode: u8,
     opname: *const ffi::c_char,
 ) {
-    if get_conf().trace_what.contains(TraceOption::NvmeFlush) {
+    if should_trace(TraceOption::NvmeFlush) {
         unsafe {
             match ffi::CStr::from_ptr(opname).to_str().unwrap() {
                 "NVME_NVM_CMD_FLUSH" => {
@@ -522,7 +540,7 @@ pub extern "C" fn vinter_trace_pci_nvme_io_cmd(
 
 #[no_mangle]
 pub extern "C" fn vinter_trace_pci_nvme_blk_read(req: *const ffi::c_void, offset: u64) {
-    if get_conf().trace_what.contains(TraceOption::NvmeRead) {
+    if should_trace(TraceOption::NvmeRead) {
         send_msg(TraceMessage::PciNvmeBlkRead {
             req: req as u64,
             offset,
@@ -532,7 +550,7 @@ pub extern "C" fn vinter_trace_pci_nvme_blk_read(req: *const ffi::c_void, offset
 
 #[no_mangle]
 pub extern "C" fn vinter_trace_pci_nvme_blk_write(req: *const ffi::c_void, offset: u64) {
-    if get_conf().trace_what.contains(TraceOption::NvmeWrite) {
+    if should_trace(TraceOption::NvmeWrite) {
         send_msg(TraceMessage::PciNvmeBlkWrite {
             req: req as u64,
             offset,
@@ -545,9 +563,7 @@ pub extern "C" fn vinter_trace_pci_nvme_enqueue_req_completion(
     req: *const ffi::c_void,
     status: u16,
 ) {
-    if (get_conf().trace_what.contains(TraceOption::NvmeRead)
-        || get_conf().trace_what.contains(TraceOption::NvmeWrite))
-        && status == 0
+    if (should_trace(TraceOption::NvmeRead) || should_trace(TraceOption::NvmeWrite)) && status == 0
     {
         send_msg(TraceMessage::PciNvmeEnqueueReqCompletion { req: req as u64 });
     }
@@ -555,7 +571,7 @@ pub extern "C" fn vinter_trace_pci_nvme_enqueue_req_completion(
 
 #[no_mangle]
 pub extern "C" fn vinter_trace_dma_blk_read(dbs: *const ffi::c_void, offset: i64, bytes: i64) {
-    if get_conf().trace_what.contains(TraceOption::NvmeRead) {
+    if should_trace(TraceOption::NvmeRead) {
         send_msg(TraceMessage::DmaBlkRead {
             dbs: dbs as u64,
             offset,
@@ -571,7 +587,7 @@ pub extern "C" fn vinter_trace_dma_blk_write(
     bytes: i64,
     buf: *const ffi::c_void,
 ) {
-    if get_conf().trace_what.contains(TraceOption::NvmeWrite) {
+    if should_trace(TraceOption::NvmeWrite) {
         let nb: usize = bytes.try_into().unwrap();
         let mut data: Vec<u8> = Vec::with_capacity(nb);
         unsafe {
@@ -589,9 +605,7 @@ pub extern "C" fn vinter_trace_dma_blk_write(
 
 #[no_mangle]
 pub extern "C" fn vinter_trace_dma_blk_io(req: *const ffi::c_void, dbs: *const ffi::c_void) {
-    if get_conf().trace_what.contains(TraceOption::NvmeRead)
-        || get_conf().trace_what.contains(TraceOption::NvmeWrite)
-    {
+    if should_trace(TraceOption::NvmeRead) || should_trace(TraceOption::NvmeWrite) {
         send_msg(TraceMessage::DmaBlkIo {
             req: req as u64,
             dbs: dbs as u64,

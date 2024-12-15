@@ -6,7 +6,7 @@ use std::os::unix::io::{FromRawFd, IntoRawFd};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use vinter_common::config::Config;
-use vinter_common::trace::{TcgPluginConfig, TraceOption};
+use vinter_common::trace::{QEMUBeginWhere, TcgPluginConfig, TraceOption};
 extern crate libc;
 
 use const_format::formatcp;
@@ -24,7 +24,13 @@ pub struct TraceVM {
 fn relative_path(config_dir: &PathBuf, pathstring: &String) -> String {
     let path = Path::new(pathstring);
     if !path.is_absolute() {
-        return config_dir.parent().unwrap().join(path).to_str().unwrap().to_string();
+        return config_dir
+            .parent()
+            .unwrap()
+            .join(path)
+            .to_str()
+            .unwrap()
+            .to_string();
     }
     return pathstring.to_string();
 }
@@ -40,8 +46,14 @@ impl TraceVM {
 
         let mut command = Command::new(QEMU_SYSTEM_PATH);
         // add kernel, initrd
-        command.args(["-kernel", relative_path(vm_config_path, &vm_config.vm.kernel).as_str()]);
-        command.args(["-initrd", relative_path(vm_config_path, &vm_config.vm.initrd).as_str()]);
+        command.args([
+            "-kernel",
+            relative_path(vm_config_path, &vm_config.vm.kernel).as_str(),
+        ]);
+        command.args([
+            "-initrd",
+            relative_path(vm_config_path, &vm_config.vm.initrd).as_str(),
+        ]);
 
         // pipe interface
         command.args([
@@ -68,6 +80,8 @@ impl TraceVM {
         let pmem_trace_what =
             TraceOption::PmemWrite | TraceOption::PmemFence | TraceOption::PmemFlush;
         let nvme_trace_what = TraceOption::NvmeWrite | TraceOption::NvmeFlush;
+        let mut begin_where = QEMUBeginWhere::none();
+        begin_where.enable(TraceOption::Hypercall).unwrap();
         let plugin_config = TcgPluginConfig {
             pmem_start: vm_config.vm.pmem_start,
             pmem_len: vm_config.vm.pmem_len,
@@ -95,6 +109,7 @@ impl TraceVM {
                 //    },
                 //    TraceType::PostFailure { .. } => EnumSet::empty(),
             },
+            begin_where,
             out_trace_file: trace_config.trace_path(),
         };
         command.args([
