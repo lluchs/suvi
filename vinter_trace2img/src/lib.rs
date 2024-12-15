@@ -1085,20 +1085,37 @@ impl GenericCrashImageGenerator {
         }
 
         // Check that replay was correct by comparing with final.img from the tracer.
-        if let Ok(mut final_img) = File::open(self.output_dir.join("final.img")) {
-            let mut mem = replayer_mem.borrow_mut();
-            mem.persist_unpersisted();
-            let replay_hash: blake3::Hash = mem.image.hash().into();
-            let mut final_mem = Vec::new();
-            final_img.read_to_end(&mut final_mem)?;
-            let final_hash = blake3::hash(&final_mem);
-            if replay_hash != final_hash {
-                println!("BUG: replay result does not match final.img");
-                println!("     replay: {}", replay_hash);
-                println!("     final:  {}", final_hash);
+
+        let mut final_images = Vec::new();
+
+        if self.qemu_tracer {
+            let work_dir_config = WorkDir::new(&self.output_dir.to_str().unwrap().to_string());
+            if self.vm_config.vm.run_on_pmem {
+                final_images.push(PathBuf::from_str(work_dir_config.pmem_image_path().as_str()).unwrap());
+            }
+            if self.vm_config.vm.run_on_nvme {
+                final_images.push(PathBuf::from_str(work_dir_config.nvme_image_path().as_str()).unwrap());
             }
         } else {
-            println!("Warning: could not open final.img to check replay correctness");
+            final_images.push(self.output_dir.join("final.img"));
+        }
+
+        for final_path in final_images {
+            if let Ok(mut final_img) = File::open(final_path.clone()) {
+                let mut mem = replayer_mem.borrow_mut();
+                mem.persist_unpersisted();
+                let replay_hash: blake3::Hash = mem.image.hash().into();
+                let mut final_mem = Vec::new();
+                final_img.read_to_end(&mut final_mem)?;
+                let final_hash = blake3::hash(&final_mem);
+                if replay_hash != final_hash {
+                    println!("BUG: replay result does not match {}", final_path.file_name().unwrap().to_str().unwrap());
+                    println!("     replay: {}", replay_hash);
+                    println!("     final:  {}", final_hash);
+                }
+            } else {
+                println!("Warning: could not open {} to check replay correctness", final_path.file_name().unwrap().to_str().unwrap());
+            }
         }
 
         Ok(fences_or_flushes_with_writes)
