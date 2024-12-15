@@ -31,6 +31,7 @@ enum UserdataMem {
     Clflush { disas: String },
     Clflushopt { disas: String },
     Clwb { disas: String },
+    StatusHypercall,
     Hypercall,
 }
 
@@ -53,6 +54,7 @@ lazy_static! {
     static ref USERDATA_EXEC_VEC: Mutex<Vec<Box<UserdataExec>>> = Mutex::new(Vec::new());
     // static ref HAVE_WRITES: Mutex<bool> = Mutex::new(false);
     static ref HAVE_CHECKPOINT_SIGNAL_INSN: Mutex<bool> = Mutex::new(false);
+    static ref HAVE_CHECKPOINT_STATUS_SIGNAL_INSN: Mutex<bool> = Mutex::new(false);
     static ref HAVE_PMEM_INIT: Mutex<bool> = Mutex::new(false);
 
     static ref WRITER_THREAD: Mutex<Option<WriterThread>> = Mutex::new(None);
@@ -76,9 +78,7 @@ fn send_msg(msg: TraceMessage) {
 
 fn should_trace(opt: TraceOption) -> bool {
     if get_conf().trace_what.contains(opt) {
-        return unsafe {
-            CONFIG.get_mut().unwrap().begin_where.should_trace(opt)
-        };
+        return unsafe { CONFIG.get_mut().unwrap().begin_where.should_trace(opt) };
     } else {
         return false;
     }
@@ -121,8 +121,9 @@ extern "C" fn my_vcpu_mem_cb(
 
     // handle checkpoint up here because it doesn't count as a normal memory access
     // otherwise we would skip it as it is not in pmem range
-    if let UserdataMem::Hypercall = u {
+    if let UserdataMem::Hypercall | UserdataMem::StatusHypercall = u {
         let mut value: u8 = 0;
+        let mut action = "checkpoint";
         unsafe {
             qp::qemu_plugin_vcpu_memory_rw(
                 vcpu_index,
@@ -133,13 +134,32 @@ extern "C" fn my_vcpu_mem_cb(
                 false,
             )
         };
-        if value == 255 {
-            // special value when kernel is booted
-            initialize_pmem_area();
+        if let UserdataMem::StatusHypercall = u {
+            match value {
+                0 => {
+                    action = "start";
+                    value = 0;
+                    initialize_pmem_area();
+                }
+                1 => {
+                    action = "success";
+                    value = 1;
+                }
+                2 => {
+                    action = "fail";
+                    value = 2;
+                }
+                _ => {
+                    panic!("unknown status hypercall value: {}", value);
+                }
+            }
         }
 
         if should_trace(TraceOption::Hypercall) {
-            send_msg(TraceMessage::Hypercall { value });
+            send_msg(TraceMessage::Hypercall {
+                action: action.to_string(),
+                value,
+            });
         }
         return;
     }
@@ -154,7 +174,8 @@ extern "C" fn my_vcpu_mem_cb(
 
     match u {
         // filtering of checkpoint and flush happens in hook_insn
-        UserdataMem::Hypercall => panic!("checkpoints handled above"),
+        UserdataMem::Hypercall => panic!("hypercall handled above"),
+        UserdataMem::StatusHypercall => panic!("status hypercall handled above"),
         UserdataMem::Clflush { disas } => {
             // *HAVE_WRITES.lock().unwrap() = true;
             send_msg(TraceMessage::Pmem(PmemTraceEntry::Clflush {
@@ -236,10 +257,14 @@ fn hook_insn(insn: *mut qp::QemuPluginInsn) {
         std::slice::from_raw_parts(dataptr, datasize)
     };
     let this_is_checkpoint = *HAVE_CHECKPOINT_SIGNAL_INSN.lock().unwrap();
+    let this_is_status_checkpoint = *HAVE_CHECKPOINT_STATUS_SIGNAL_INSN.lock().unwrap();
     let checkpoint_signal_insn: [u8; 5] = [0xb8, 0x70, 0x65, 0x72, 0x6d];
+    let checkpoint_status_signal_insn: [u8; 5] = [0xb8, 0x73, 0x70, 0x72, 0x6d];
     // next instruction coming up is going to be a memory write with the value of the checkpoint
     // we set this globally at the end of the function so that the next invocation sees it
     *HAVE_CHECKPOINT_SIGNAL_INSN.lock().unwrap() = data == &checkpoint_signal_insn[..];
+    *HAVE_CHECKPOINT_STATUS_SIGNAL_INSN.lock().unwrap() =
+        data == &checkpoint_status_signal_insn[..];
 
     let mut decoder = Decoder::new(64, data, DecoderOptions::NONE);
     let decoded_insn = decoder.decode();
@@ -289,9 +314,15 @@ fn hook_insn(insn: *mut qp::QemuPluginInsn) {
     let trace_rw = should_trace(TraceOption::PmemRead) || should_trace(TraceOption::PmemWrite);
     // we do some filtering of mem events inside the callback, because we don't know at this point (and QEMU is weird)
     let maybe_mem_udat = match decoded_insn.mnemonic() {
-        _ if this_is_checkpoint => Some(Box::new(UserdataMem::Hypercall)), // always checkpoint,
-        // because we use it
-        // for pmem init
+        _ if this_is_checkpoint || this_is_status_checkpoint => {
+            if this_is_status_checkpoint {
+                Some(Box::new(UserdataMem::StatusHypercall))
+            } else {
+                Some(Box::new(UserdataMem::Hypercall)) // always checkpoint,
+                                                       // because we use it
+                                                       // for pmem init
+            }
+        }
         Mnemonic::Clflush => {
             should_trace(TraceOption::PmemFlush).then(|| Box::new(UserdataMem::Clflush { disas }))
         }

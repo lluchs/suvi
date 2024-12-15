@@ -35,6 +35,7 @@ pub enum TraceMessage {
         req: u64,
     },
     Hypercall {
+        action: String,
         value: u8,
     },
 }
@@ -89,11 +90,11 @@ impl<W: Write> TraceQueue<W> {
 
     fn insert(&mut self, msg: TraceMessage) {
         match msg {
-            TraceMessage::Hypercall { value } => {
+            TraceMessage::Hypercall { action, value } => {
                 self.insert_complete(TraceEntry::Hypercall {
                     id: self.tail_id,
                     value,
-                    action: String::new(),
+                    action,
                 });
             }
             TraceMessage::Pmem(event) => {
