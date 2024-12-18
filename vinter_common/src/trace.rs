@@ -256,7 +256,24 @@ impl QEMUBeginWhere {
         self.active_trace_string.clone()
     }
 
-    pub fn enable_all(&mut self) {
+    pub fn from_string(s: &str) -> Result<QEMUBeginWhere> {
+        let begin_where_args: Vec<&str> = s.split("/").collect();
+        let mut begin_where = QEMUBeginWhere::none();
+        for arg in begin_where_args {
+            match arg {
+                "any" => begin_where.enable_all(),
+                _ => match TraceOption::from_qemu_str(arg) {
+                    Ok(opt) => {
+                        begin_where.enable(opt).unwrap();
+                    }
+                    Err(()) => panic!("unknown begin_where argument: {}", arg),
+                },
+            }
+        }
+        Ok(begin_where)
+    }
+
+    fn enable_all(&mut self) {
         self.all = true;
     }
 
@@ -385,7 +402,7 @@ impl TcgPluginConfig {
             println!("trace_what_string: {}", trace_what_string);
             s.push_str(format!(",trace_what={}", trace_what_string).as_str());
         }
-        // s.push_str(format!(",begin_where={}", TraceOption::Hypercall.to_qemu_str()).as_str());
+        s.push_str(format!(",begin_where={}", self.begin_where.to_string()).as_str());
 
         s.push_str(format!(",out_trace_file={}", self.out_trace_file).as_str());
         s

@@ -80,6 +80,7 @@ impl TraceVM {
         let pmem_trace_what =
             TraceOption::PmemWrite | TraceOption::PmemFence | TraceOption::PmemFlush;
         let nvme_trace_what = TraceOption::NvmeWrite | TraceOption::NvmeFlush;
+        // Begin trace after hypercall
         let mut begin_where = QEMUBeginWhere::none();
         begin_where.enable(TraceOption::Hypercall).unwrap();
         let plugin_config = TcgPluginConfig {

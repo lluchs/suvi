@@ -410,7 +410,7 @@ pub extern "C" fn qemu_plugin_install(
         pmem_len: 0,
         pmem_base_image_path: None,
         trace_what: EnumSet::empty(),
-        begin_where: QEMUBeginWhere::none(),
+        begin_where: QEMUBeginWhere::all(),
         out_trace_file: String::new(),
     };
     for arg in args {
@@ -435,20 +435,7 @@ pub extern "C" fn qemu_plugin_install(
                 }
             }
             "begin_where" => {
-                let begin_where_args: Vec<&str> = value.split("/").collect();
-                let mut begin_where = QEMUBeginWhere::none();
-                for arg in begin_where_args {
-                    match arg {
-                        "any" => begin_where.enable_all(),
-                        _ => match TraceOption::from_qemu_str(arg) {
-                            Ok(opt) => {
-                                begin_where.enable(opt).unwrap();
-                            }
-                            Err(()) => panic!("unknown begin_where argument: {}", arg),
-                        },
-                    }
-                }
-                conf.begin_where = begin_where;
+                conf.begin_where = QEMUBeginWhere::from_string(value).unwrap();
             }
             "pmem_base_image_path" => {
                 conf.pmem_base_image_path = Some(value.to_string());
