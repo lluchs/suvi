@@ -500,15 +500,35 @@ async fn run_test2(
             println!("Durations:");
             println!(
                 "Trace: {}",
-                gen.get_timing_start_crash_image_generation()
+                if rerun_config.trace {
+                    if !rerun_config.crash_image {
+                        if !rerun_config.semantic_state {
+                            now
+                        } else {
+                            gen.get_timing_start_semantic_state_generation()
+                        }
+                    } else {
+                        gen.get_timing_start_crash_image_generation()
+                    }
                     .duration_since(gen.get_timing_trace())
-                    .mmss(),
+                    .mmss()
+                } else {
+                    "00:00".to_string()
+                },
             );
             println!(
                 "Crash Image Generation: {}",
-                gen.get_timing_start_semantic_state_generation()
+                if rerun_config.crash_image {
+                    if !rerun_config.semantic_state {
+                        now
+                    } else {
+                        gen.get_timing_start_semantic_state_generation()
+                    }
                     .duration_since(gen.get_timing_start_crash_image_generation())
-                    .mmss(),
+                    .mmss()
+                } else {
+                    "00:00".to_string()
+                },
             );
             println!(
                 "Semantic State Extraction: {}",
@@ -519,9 +539,7 @@ async fn run_test2(
         }
         println!(
             "Total Duration: {}",
-            gen.get_timing_end_semantic_state_generation()
-                .duration_since(gen.get_timing_trace())
-                .mmss()
+            now.duration_since(gen.get_timing_trace()).mmss()
         );
     } else {
         let serialized_json = serde_json::to_string(&json_data).unwrap();
