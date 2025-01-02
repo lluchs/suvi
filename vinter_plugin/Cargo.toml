@@ -10,6 +10,6 @@ crate-type = ["cdylib"]
 vinter_common = { path = "../vinter_common" }
 
 crossbeam-channel = "0.5"
-lazy_static = "1.4"
-iced-x86 = { version = "1.19.0", default-features = false, features = ["std", "decoder", "intel"] }
-enumset = "1.1.2"
+lazy_static = "1.5"
+iced-x86 = { version = "1.21.0", default-features = false, features = ["std", "decoder", "intel"] }
+enumset = "1.1.5"
