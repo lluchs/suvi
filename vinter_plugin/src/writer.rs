@@ -61,6 +61,7 @@ fn write_entry<W: Write>(entry: TraceEntry, dst: &mut W) {
         entry
             .encode_into_std_write(dst)
             .expect("failed encoding trace entry");
+        dst.flush().unwrap();
     }
 }
 
