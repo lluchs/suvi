@@ -138,21 +138,19 @@ extern "C" fn my_vcpu_mem_cb(
             match value {
                 0 => {
                     action = "start";
-                    value = 0;
                     initialize_pmem_area();
                 }
                 1 => {
                     action = "success";
-                    value = 1;
                 }
                 2 => {
                     action = "fail";
-                    value = 2;
                 }
                 _ => {
                     panic!("unknown status hypercall value: {}", value);
                 }
             }
+            value = 0;
         }
 
         if should_trace(TraceOption::Hypercall) {
