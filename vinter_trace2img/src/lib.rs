@@ -377,7 +377,7 @@ impl GenericCrashImageGenerator {
         }
 
         // create a base image for snapshots
-        if !img.exists() && !qemu_tracer {
+        if !img.exists() {
             let status = Command::new("qemu-img")
                 .args(["create", "-f", "qcow2"])
                 .arg(img.as_os_str())
@@ -593,7 +593,9 @@ impl GenericCrashImageGenerator {
         if let Some(dir) = &covext_dir {
             procbuild.arg("--disk").arg(Self::covext_drive(dir));
         } else {
-            procbuild.args(["--load-snapshot", "boot"]);
+            if !self.qemu_tracer { // If this is a QEMU trace, we need to create the boot snapshot first.
+                procbuild.args(["--load-snapshot", "boot"]);
+            }
         }
 
         procbuild
