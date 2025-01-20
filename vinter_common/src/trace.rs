@@ -374,6 +374,7 @@ pub struct TcgPluginConfig {
     pub trace_what: EnumSet<TraceOption>,
     pub begin_where: QEMUBeginWhere,
     pub out_trace_file: String,
+    pub save_pmem_to_file: bool,
 }
 
 impl TcgPluginConfig {
@@ -405,6 +406,7 @@ impl TcgPluginConfig {
         s.push_str(format!(",begin_where={}", self.begin_where.to_string()).as_str());
 
         s.push_str(format!(",out_trace_file={}", self.out_trace_file).as_str());
+        s.push_str(format!(",save_pmem_to_file={}", self.save_pmem_to_file).as_str());
         s
     }
 }

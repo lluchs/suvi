@@ -142,6 +142,9 @@ extern "C" fn my_vcpu_mem_cb(
                 }
                 1 => {
                     action = "success";
+                    if conf.save_pmem_to_file {
+                        write_pmem_area_to_file();
+                    }
                 }
                 2 => {
                     action = "fail";
@@ -395,6 +398,39 @@ fn initialize_pmem_area() {
     println!("vinter_plugin: pmem initialized");
 }
 
+fn write_pmem_area_to_file() {
+    let have_pmem_init = *HAVE_PMEM_INIT.lock().unwrap();
+    if !have_pmem_init {
+        panic!("pmem not initialized");
+    }
+
+    let conf = get_conf();
+    if conf.pmem_len == 0 {
+        // no pmem
+        return;
+    }
+    let mut data = vec![0u8; conf.pmem_len as usize];
+    unsafe {
+        qp::qemu_plugin_vcpu_memory_rw(
+            0,
+            conf.pmem_start,
+            data.as_mut_ptr() as *mut ffi::c_void,
+            conf.pmem_len,
+            false,
+            true,
+        )
+    };
+    match &conf.pmem_base_image_path {
+        Some(path) => {
+            println!("vinter_plugin: write pmem to file {}", path);
+            std::fs::write(path, data).unwrap();
+        }
+        None => {
+            println!("vinter_plugin: pmem not written to file");
+        }
+    }
+}
+
 #[no_mangle]
 extern "C" fn my_vcpu_tb_trans_cb(_id: qp::QemuPluginId, tb: *mut qp::QemuPluginTb) {
     let n = unsafe { qp::qemu_plugin_tb_n_insns(tb) };
@@ -441,6 +477,7 @@ pub extern "C" fn qemu_plugin_install(
         trace_what: EnumSet::empty(),
         begin_where: QEMUBeginWhere::all(),
         out_trace_file: String::new(),
+        save_pmem_to_file: false,
     };
     for arg in args {
         let (key, value) = arg.split_once("=").expect("invalid argument");
@@ -471,6 +508,9 @@ pub extern "C" fn qemu_plugin_install(
             }
             "out_trace_file" => {
                 conf.out_trace_file = value.to_string();
+            }
+            "save_pmem_to_file" => {
+                conf.save_pmem_to_file = value.parse().unwrap();
             }
             _ => panic!("unknown argument: {}", key),
         }

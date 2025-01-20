@@ -112,6 +112,7 @@ impl TraceVM {
             },
             begin_where,
             out_trace_file: trace_config.trace_path(),
+            save_pmem_to_file: true,
         };
         command.args([
             "-plugin",
