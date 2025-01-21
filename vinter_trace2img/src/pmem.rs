@@ -18,10 +18,13 @@ use vinter_common::{trace, CrashMetadata, CrashPersistenceType, IncludeNT};
 use crate::config::{CacheMode, CrashImageGeneratorOptions};
 use crate::set::random_subsets_limit;
 
+/// A bitmap with accessed bits for every byte in a cacheline.
+pub type CachelineBitmap = BitArray<[u64; 1]>;
+
 /// A set of bytes that were accessed by stores.
 #[derive(Clone, Debug)]
 pub struct AccessedMemory {
-    pub lines: HashMap<usize, BitArray<[u64; 1]>>,
+    pub lines: HashMap<usize, CachelineBitmap>,
 }
 
 /// Converts a range of addresses to pairs of (line number, range within that line).
@@ -103,14 +106,11 @@ impl AccessedMemory {
 
     /// Does the given store touch accessed memory?
     fn store_overlaps_access(&self, store: &dyn Store) -> bool {
-        address_range_to_line_range(store.address_range())
-            .map(|(line, range)| {
-                self.lines
-                    .get(&line)
-                    .map(|bytes| bytes[range].first_one().is_some())
-                    .unwrap_or(false)
-            })
-            .any(|b| b)
+        if let Some(bitmap) = self.lines.get(&store.line_number()) {
+            (store.access_bitmap() & bitmap).any()
+        } else {
+            false
+        }
     }
 
     /// Calculate self ∪ other
@@ -135,6 +135,9 @@ trait Store {
     fn address_range(&self) -> Range<usize> {
         self.address_start()..self.address_end()
     }
+
+    /// Which bytes of a cacheline are accessed by this store?
+    fn access_bitmap(&self) -> CachelineBitmap;
 
     /// Line number of this store.
     fn line_number(&self) -> usize {
@@ -192,6 +195,14 @@ impl Store for CachedStore {
         let range = self.address_range();
         image[range.clone()].copy_from_slice(&self.value);
         image.invalidate_hash(range);
+    }
+
+    fn access_bitmap(&self) -> CachelineBitmap {
+        let mut bits = CachelineBitmap::new([0]);
+        let start = self.address % CACHELINE_SIZE;
+        let end = start + self.value.len();
+        bits[start..end].fill(true);
+        bits
     }
 }
 
@@ -276,6 +287,10 @@ impl Store for NTStores {
             }
         }
         image.invalidate_hash(range);
+    }
+
+    fn access_bitmap(&self) -> CachelineBitmap {
+        CachelineBitmap::new([self.valid])
     }
 }
 
@@ -410,11 +425,11 @@ impl DirtyCacheLine {
 
 struct DisplayLine {
     line: [Option<u8>; 64],
-    accessed: Option<BitArray<[u64; 1]>>,
+    accessed: Option<CachelineBitmap>,
 }
 
 impl DisplayLine {
-    fn new(accessed: Option<BitArray<[u64; 1]>>) -> DisplayLine {
+    fn new(accessed: Option<CachelineBitmap>) -> DisplayLine {
         DisplayLine {
             line: [None; 64],
             accessed,
@@ -458,7 +473,7 @@ impl DisplayLine {
 
 pub struct DisplayDirtyCacheLine<'a> {
     pub line: &'a DirtyCacheLine,
-    pub accessed: Option<BitArray<[u64; 1]>>,
+    pub accessed: Option<CachelineBitmap>,
 }
 
 impl Display for DisplayDirtyCacheLine<'_> {
