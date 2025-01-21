@@ -373,7 +373,9 @@ fn initialize_pmem_area() {
     }
     let mut data = match &conf.pmem_base_image_path {
         Some(path) => {
-            println!("vinter_plugin: initialize pmem from file {}", path);
+            if !get_conf().is_json_output {
+                println!("vinter_plugin: initialize pmem from file {}", path);
+            }
             let content = std::fs::read(path).unwrap();
             if content.len() != conf.pmem_len as usize {
                 panic!("pmem_base_image file has the wrong size");
@@ -381,7 +383,9 @@ fn initialize_pmem_area() {
             content
         }
         None => {
-            println!("vinter_plugin: initialize pmem as zero");
+            if !get_conf().is_json_output {
+                println!("vinter_plugin: initialize pmem as zero");
+            }
             vec![0u8; conf.pmem_len as usize]
         }
     };
@@ -395,7 +399,9 @@ fn initialize_pmem_area() {
             true,
         )
     };
-    println!("vinter_plugin: pmem initialized");
+    if !get_conf().is_json_output {
+        println!("vinter_plugin: pmem initialized");
+    }
 }
 
 fn write_pmem_area_to_file() {
@@ -422,11 +428,15 @@ fn write_pmem_area_to_file() {
     };
     match &conf.pmem_base_image_path {
         Some(path) => {
-            println!("vinter_plugin: write pmem to file {}", path);
+            if !get_conf().is_json_output {
+                println!("vinter_plugin: write pmem to file {}", path);
+            }
             std::fs::write(path, data).unwrap();
         }
         None => {
-            println!("vinter_plugin: pmem not written to file");
+            if !get_conf().is_json_output {
+                println!("vinter_plugin: pmem not written to file");
+            }
         }
     }
 }
@@ -461,7 +471,6 @@ pub extern "C" fn qemu_plugin_install(
     argc: ffi::c_int,
     argv: *mut *mut ffi::c_char,
 ) -> ffi::c_int {
-    println!("vinter_plugin: install");
     // create config
     let argc: usize = argc.try_into().unwrap();
     let argv_slice = unsafe { std::slice::from_raw_parts(argv, argc) };
@@ -478,7 +487,10 @@ pub extern "C" fn qemu_plugin_install(
         begin_where: QEMUBeginWhere::all(),
         out_trace_file: String::new(),
         save_pmem_to_file: false,
+        is_json_output: false,
     };
+    let mut is_json_output = false;
+
     for arg in args {
         let (key, value) = arg.split_once("=").expect("invalid argument");
         // TODO return 1 instead of unwrap
@@ -512,8 +524,15 @@ pub extern "C" fn qemu_plugin_install(
             "save_pmem_to_file" => {
                 conf.save_pmem_to_file = value.parse().unwrap();
             }
+            "is_json_output" => {
+                conf.is_json_output = value.parse().unwrap();
+                is_json_output = conf.is_json_output;
+            }
             _ => panic!("unknown argument: {}", key),
         }
+    }
+    if !is_json_output {
+        println!("vinter_plugin: install");
     }
 
     unsafe {
@@ -535,7 +554,9 @@ pub extern "C" fn qemu_plugin_install(
     // create writer thread
     let (trace_send, trace_recv) = crossbeam_channel::unbounded::<TraceMessage>();
     let (done_send, done_recv) = crossbeam_channel::bounded(0);
-    println!("vinter_plugin: start writer thread");
+    if !is_json_output {
+        println!("vinter_plugin: start writer thread");
+    }
     let handle = std::thread::spawn(move || {
         writer_main(trace_recv, done_recv, trace_out);
     });
@@ -545,7 +566,9 @@ pub extern "C" fn qemu_plugin_install(
         handle,
     });
 
-    println!("vinter_plugin: install successful");
+    if !is_json_output {
+        println!("vinter_plugin: install successful");
+    }
     0
 }
 

@@ -19,6 +19,7 @@ const QEMU_SYSTEM_PATH: &str = formatcp!("{}/{}", QEMU_BASE_PATH, QEMU_SYSTEM_BI
 pub struct TraceVM {
     pipe: Pipe,
     process: Child,
+    is_json_output: bool,
 }
 
 fn relative_path(config_dir: &PathBuf, pathstring: &String) -> String {
@@ -37,8 +38,15 @@ fn relative_path(config_dir: &PathBuf, pathstring: &String) -> String {
 
 impl TraceVM {
     // NOTE: we don't need TestConfig here, because we only start the VM (independent of test conf)
-    pub fn init(vm_config_path: &PathBuf, vm_config: &Config, trace_config: &WorkDir) -> Self {
-        println!("Create VM");
+    pub fn init(
+        vm_config_path: &PathBuf,
+        vm_config: &Config,
+        trace_config: &WorkDir,
+        is_json_output: bool,
+    ) -> Self {
+        if !is_json_output {
+            println!("Create VM");
+        }
 
         let io_log_file =
             File::create(&trace_config.io_log_path()).expect("Could not create io log file");
@@ -113,6 +121,7 @@ impl TraceVM {
             begin_where,
             out_trace_file: trace_config.trace_path(),
             save_pmem_to_file: true,
+            is_json_output,
         };
         command.args([
             "-plugin",
@@ -126,8 +135,12 @@ impl TraceVM {
 
         command.stderr(unsafe { Stdio::from_raw_fd(io_log_file.into_raw_fd()) });
 
-        println!("== Start QEMU VM");
-        println!("{:?}", command);
+        if !is_json_output {
+            println!("== Start QEMU VM");
+            println!("{:?}", command);
+        } else {
+            command.stdout(Stdio::null());
+        }
 
         let child = command.spawn().expect("Could not start qemu vm");
 
@@ -135,15 +148,22 @@ impl TraceVM {
         std::thread::sleep(std::time::Duration::from_millis(2000));
         let mut pipe = Pipe::open(&trace_config.pipe_path(), BufWriter::new(log_file))
             .expect("Could not open control pipe");
-        println!("Pipes opened");
+
+        if !is_json_output {
+            println!("Pipes opened");
+        }
 
         pipe.wait_for(b"/bin/sh: can't access tty; job control turned off")
             .unwrap();
-        println!("VM ready");
+
+        if !is_json_output {
+            println!("VM ready");
+        }
 
         return Self {
             pipe,
             process: child,
+            is_json_output,
         };
     }
 
@@ -159,7 +179,11 @@ impl TraceVM {
         }
 
         self.process.wait().expect("Could not collect qemu");
-        println!("== Exit QEMU VM");
+
+        if !self.is_json_output {
+            println!("== Exit QEMU VM");
+        }
+
         return success;
     }
 

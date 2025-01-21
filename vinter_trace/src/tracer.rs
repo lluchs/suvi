@@ -8,7 +8,7 @@ use crate::pipe::Pipe;
 use crate::vm::TraceVM;
 use crate::WorkDir;
 
-pub fn trace_vm(work_dir_buf: PathBuf, vm_config_path: &PathBuf, vm_config: Config, test_config: Test) -> Result<()> {
+pub fn trace_vm(work_dir_buf: PathBuf, vm_config_path: &PathBuf, vm_config: Config, test_config: Test, is_json_output: bool) -> Result<()> {
     let work_dir_config = WorkDir::new(&work_dir_buf.to_str().unwrap().to_string());
     // might be a little inefficient, but we can't risk the post recovery to write to NVME.
     // it also writes on mount -oro, in case of recovery.
@@ -32,7 +32,7 @@ pub fn trace_vm(work_dir_buf: PathBuf, vm_config_path: &PathBuf, vm_config: Conf
     Pipe::make(&work_dir_config.pipe_path()).expect("Could not create control pipe");
 
     // 3. init vm & wait for startup
-    let mut vm = TraceVM::init(vm_config_path, &vm_config, &work_dir_config);
+    let mut vm = TraceVM::init(vm_config_path, &vm_config, &work_dir_config, is_json_output);
 
     // 4. run tests & wait for end
     let text = format!(
@@ -43,7 +43,9 @@ pub fn trace_vm(work_dir_buf: PathBuf, vm_config_path: &PathBuf, vm_config: Conf
             .ok_or_else(|| anyhow!("missing trace_cmd_prefix in VM configuration"))?,
         suffix = test_config.trace_cmd_suffix
     );
-    println!("== sh command: {}", text);
+    if !is_json_output {
+        println!("== sh command: {}", text);
+    }
     vm.send(text.as_str()).unwrap();
 
     // 5. shutdown vm

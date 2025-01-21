@@ -375,6 +375,7 @@ pub struct TcgPluginConfig {
     pub begin_where: QEMUBeginWhere,
     pub out_trace_file: String,
     pub save_pmem_to_file: bool,
+    pub is_json_output: bool,
 }
 
 impl TcgPluginConfig {
@@ -400,13 +401,16 @@ impl TcgPluginConfig {
             s.push_str(format!(",pmem_base_image_path={}", path).as_str());
         }
         if let Some(trace_what_string) = maybe_trace_what_string {
-            println!("trace_what_string: {}", trace_what_string);
+            if !self.is_json_output {
+                println!("trace_what_string: {}", trace_what_string);
+            }
             s.push_str(format!(",trace_what={}", trace_what_string).as_str());
         }
         s.push_str(format!(",begin_where={}", self.begin_where.to_string()).as_str());
 
         s.push_str(format!(",out_trace_file={}", self.out_trace_file).as_str());
         s.push_str(format!(",save_pmem_to_file={}", self.save_pmem_to_file).as_str());
+        s.push_str(format!(",is_json_output={}", self.is_json_output).as_str());
         s
     }
 }

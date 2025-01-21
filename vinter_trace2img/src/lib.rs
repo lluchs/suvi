@@ -192,7 +192,7 @@ pub struct GenericCrashImageGenerator {
     last_reads_heuristic: Option<AccessedMemory>,
     /// Enable more warnings.
     additional_warnings: bool,
-    fail_recovery_silent: bool,
+    is_json_output: bool,
     failed_recovery_count: usize,
     stacktrace: bool,
     qemu_tracer: bool,
@@ -249,7 +249,7 @@ impl GenericCrashImageGenerator {
         mut output_dir: PathBuf,
         cov_dir: Option<PathBuf>,
         generator_options: CrashImageGeneratorOptions,
-        fail_recovery_silent: bool,
+        is_json_output: bool,
         generate_stacktrace: bool,
         additional_warnings: bool,
         rerun_config: PartialRerunConfig,
@@ -397,6 +397,7 @@ impl GenericCrashImageGenerator {
                     .arg(format!("bs={}", vm_config.vm.pmem_len))
                     .arg(format!("of={}", work_dir_config.pmem_base_image_path()))
                     .stdout(log.try_clone()?)
+                    .stderr(log.try_clone()?)
                     .status()?;
                 if !status.success() {
                     bail!("dd failed with status {}", status);
@@ -409,6 +410,7 @@ impl GenericCrashImageGenerator {
                     .arg(format!("bs={}", vm_config.vm.pmem_len))
                     .arg(format!("of={}", work_dir_config.nvme_base_image_path()))
                     .stdout(log.try_clone()?)
+                    .stderr(log.try_clone()?)
                     .status()?;
                 if !status.success() {
                     bail!("dd failed with status {}", status);
@@ -436,7 +438,7 @@ impl GenericCrashImageGenerator {
             warnings: HashMap::new(),
             additional_warnings,
             last_reads_heuristic: None,
-            fail_recovery_silent,
+            is_json_output,
             failed_recovery_count: 0,
             stacktrace,
             qemu_tracer,
@@ -508,6 +510,7 @@ impl GenericCrashImageGenerator {
                 &(self.vm_config_path),
                 self.vm_config.clone(),
                 self.test_config.clone(),
+                self.is_json_output,
             )
             .context("failed to trace VM")
         } else {
@@ -741,7 +744,7 @@ impl GenericCrashImageGenerator {
             }
         }
         if !success {
-            if !self.fail_recovery_silent {
+            if !self.is_json_output {
                 // Ignore errors here, state extraction will most likely also fail later on.
                 println!("Recovery for crash image {} failed", hash);
             }
