@@ -19,6 +19,7 @@ usage() {
 	echo " -(j)son: Create a JSON output instead of the default, human readable text"
 	echo " -(v)erbose: Show verbose duration timings (always included in json)"
 	echo " -(k)ernel-stacktrace: Always include kernel stacktrace in trace"
+	echo " -(q)emu-tracer: Use the QEMU based tracer from permanent"
 }
 
 parallel=1
@@ -53,6 +54,9 @@ while [[ "${1-}" = -* ]]; do
 		;;
 	-k | --kernel-stacktrace)
 		options+=("--kernel-stacktrace")
+		;;
+	-q | --qemu-tracer)
+		options+=("--qemu-tracer")
 		;;
 	--help | -h | *)
 		usage

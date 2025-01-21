@@ -596,7 +596,8 @@ impl GenericCrashImageGenerator {
         if let Some(dir) = &covext_dir {
             procbuild.arg("--disk").arg(Self::covext_drive(dir));
         } else {
-            if !self.qemu_tracer { // If this is a QEMU trace, we need to create the boot snapshot first.
+            if !self.qemu_tracer {
+                // If this is a QEMU trace, we need to create the boot snapshot first.
                 procbuild.args(["--load-snapshot", "boot"]);
             }
         }
@@ -932,7 +933,7 @@ impl GenericCrashImageGenerator {
     }
 
     /// Replay the generated trace and generate crash images.
-    pub fn replay(&mut self) -> Result<usize> {
+    pub fn replay(&mut self) -> Result<(usize, String)> {
         use std::collections::hash_map::Entry;
 
         let mut current_writes = false;
@@ -1079,14 +1080,18 @@ impl GenericCrashImageGenerator {
         if self.qemu_tracer {
             let work_dir_config = WorkDir::new(&self.output_dir.to_str().unwrap().to_string());
             if self.vm_config.vm.run_on_pmem {
-                final_images.push(PathBuf::from_str(work_dir_config.pmem_image_path().as_str()).unwrap());
+                final_images
+                    .push(PathBuf::from_str(work_dir_config.pmem_image_path().as_str()).unwrap());
             }
             if self.vm_config.vm.run_on_nvme {
-                final_images.push(PathBuf::from_str(work_dir_config.nvme_image_path().as_str()).unwrap());
+                final_images
+                    .push(PathBuf::from_str(work_dir_config.nvme_image_path().as_str()).unwrap());
             }
         } else {
             final_images.push(self.output_dir.join("final.img"));
         }
+
+        let mut replay_image_missmatches = String::new();
 
         for final_path in final_images {
             if let Ok(mut final_img) = File::open(final_path.clone()) {
@@ -1097,16 +1102,37 @@ impl GenericCrashImageGenerator {
                 final_img.read_to_end(&mut final_mem)?;
                 let final_hash = blake3::hash(&final_mem);
                 if replay_hash != final_hash {
-                    println!("BUG: replay result does not match {}", final_path.file_name().unwrap().to_str().unwrap());
-                    println!("     replay: {}", replay_hash);
-                    println!("     final:  {}", final_hash);
+                    if !self.is_json_output {
+                        println!(
+                            "BUG: replay result does not match {}",
+                            final_path.file_name().unwrap().to_str().unwrap()
+                        );
+                        println!("     replay: {}", replay_hash);
+                        println!("     final:  {}", final_hash);
+                    } else {
+                        if replay_image_missmatches.is_empty() {
+                            replay_image_missmatches
+                                .push_str(format!("replay:{}", replay_hash).as_str());
+                        }
+                        replay_image_missmatches.push_str(
+                            format!(
+                                ",{}:{}",
+                                final_path.file_name().unwrap().to_str().unwrap(),
+                                final_hash
+                            )
+                            .as_str(),
+                        );
+                    }
                 }
             } else {
-                println!("Warning: could not open {} to check replay correctness", final_path.file_name().unwrap().to_str().unwrap());
+                println!(
+                    "Warning: could not open {} to check replay correctness",
+                    final_path.file_name().unwrap().to_str().unwrap()
+                );
             }
         }
 
-        Ok(fences_or_flushes_with_writes)
+        Ok((fences_or_flushes_with_writes, replay_image_missmatches))
     }
 
     /// Extract the semantic state of each crash image.

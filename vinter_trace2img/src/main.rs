@@ -113,6 +113,7 @@ struct JSONData {
     tech: String,
     fences: usize,
     crash_images: usize,
+    replay_image_missmatches: String,
     semantic_states: usize,
     warnings: HashMap<WarningType, Vec<usize>>,
     failed_recoveries: usize,
@@ -364,7 +365,7 @@ fn run_test1(
     generator_options: CrashImageGeneratorOptions,
     rerun_config: PartialRerunConfig,
     qemu_tracer: bool,
-) -> Result<(GenericCrashImageGenerator, PathBuf, usize)> {
+) -> Result<(GenericCrashImageGenerator, PathBuf, usize, String)> {
     let mut fences_log_text = "fences";
     if matches!(
         generator_options.algorithm,
@@ -398,12 +399,13 @@ fn run_test1(
     }
 
     let mut fences_with_writes = 0;
+    let mut replay_image_missmatches = String::new();
 
     if rerun_config.crash_image {
         if !json {
             println!("Replaying trace...");
         }
-        fences_with_writes = gen.replay().context("replay failed")?;
+        (fences_with_writes, replay_image_missmatches) = gen.replay().context("replay failed")?;
 
         if !json {
             println!(
@@ -419,11 +421,11 @@ fn run_test1(
         }
     }
 
-    Ok((gen, test_config, fences_with_writes))
+    Ok((gen, test_config, fences_with_writes, replay_image_missmatches))
 }
 
 async fn run_test2(
-    t1_result: Result<(GenericCrashImageGenerator, PathBuf, usize)>,
+    t1_result: Result<(GenericCrashImageGenerator, PathBuf, usize, String)>,
     rerun_config: PartialRerunConfig,
     json: bool,
     verbose: bool,
@@ -432,7 +434,7 @@ async fn run_test2(
     pool: &ThreadPool,
     poolguard: &Arc<Semaphore>,
 ) -> Result<GenericCrashImageGenerator> {
-    let (mut gen, test, fences_with_writes) = t1_result?;
+    let (mut gen, test, fences_with_writes, replay_image_missmatches) = t1_result?;
 
     if rerun_config.semantic_state {
         if !json {
@@ -451,6 +453,7 @@ async fn run_test2(
         tech: tech_config,
         fences: fences_with_writes,
         crash_images: gen.crash_images.len(),
+        replay_image_missmatches,
         semantic_states: gen.semantic_states.len(),
         warnings: gen.warnings.clone(),
         failed_recoveries: gen.get_failed_recovery_count(),
