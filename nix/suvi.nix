@@ -50,6 +50,7 @@ stdenv.mkDerivation {
 
     wrapProgram "$out/bin/vinter_trace.py" \
       --set PANDA_DIR "$out/lib/panda" \
+      --set PYTHONPATH "$PYTHONPATH" \
       --prefix PATH : "${pkgs.python3Full}/bin:${pkgs.qemu-utils}/bin"
       
     wrapProgram "$out/bin/vinter_trace2img" \
