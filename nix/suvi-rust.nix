@@ -13,7 +13,6 @@ let
     stable.defaultToolchain
     stable.rust-src
     stable.rust-analyzer
-    targets.x86_64-unknown-linux-musl.stable.rust-std
   ]));
 in
 (pkgs.makeRustPlatform {

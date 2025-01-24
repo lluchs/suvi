@@ -15,10 +15,8 @@ ln -fsrt target/release vinter_trace/vinter_trace.py
 
 # build hypercall
 if type nix &> /dev/null; then
-  pushd vinter_trace/hypercall
-  nix build '.#hypercall'
-  cp result/bin/hypercall .
-  popd
+  hypercall=$(nix build .#hypercall --print-out-paths)
+  cp "$hypercall"/bin/hypercall vinter_trace/hypercall
 else
   make -C vinter_trace/hypercall
 fi

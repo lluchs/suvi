@@ -1,9 +1,13 @@
 
+HYPERCALL ?= ../../vinter_trace/hypercall/hypercall
+FS_DUMP ?= ../fs-dump/target/x86_64-unknown-linux-musl/release/fs-dump
 INITRAMFS_DEPS := \
 	create-initramfs.sh \
 	busybox \
-	../../vinter_trace/hypercall/hypercall \
-	../fs-dump/target/x86_64-unknown-linux-musl/release/fs-dump
+	$(HYPERCALL) \
+	$(FS_DUMP)
+
+export HYPERCALL FS-DUMP
 
 default: initramfs.cpio.gz initramfs_pmfs.cpio.gz initramfs_winefs.cpio.gz
 .PHONY: default

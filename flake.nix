@@ -3,6 +3,7 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    nixpkgs-2311.url = "github:NixOS/nixpkgs/nixos-23.11";
     globset = {
       url = "github:pdtpartners/globset";
       inputs.nixpkgs-lib.follows = "nixpkgs";
@@ -18,11 +19,12 @@
     };
   };
 
-  outputs = { self, nixpkgs, globset, fenix, panda }:
+  outputs = { self, nixpkgs, nixpkgs-2311, globset, fenix, panda }:
   let
     system = "x86_64-linux";
     overlays = [ fenix.overlays.default ];
     pkgs = import nixpkgs { inherit system overlays; };
+    pkgs-2311 = import nixpkgs-2311 { inherit system; };
 
     qemu-suvi = (pkgs.callPackage ./nix/qemu.nix {
       # Disable most features.
@@ -62,12 +64,33 @@
       panda = panda.packages.${system}.default;
       pypanda = panda.packages.${system}.pypanda;
     };
+
+    hypercall = pkgs.callPackage ./vinter_trace/hypercall/default.nix { };
+    fs-dump = pkgs.callPackage ./fs-testing/fs-dump/default.nix {
+      inherit globset;
+    };
+    kernels = {
+      mainline = pkgs.callPackage ./fs-testing/linux/mainline.nix { };
+      nova = pkgs.callPackage ./fs-testing/linux/nova.nix { };
+      pmfs = pkgs-2311.callPackage ./fs-testing/linux/pmfs.nix { };
+      winefs = pkgs.callPackage ./fs-testing/linux/winefs.nix { };
+      zilpmem = pkgs.callPackage ./fs-testing/linux/zilpmem.nix { };
+    };
+    initramfs = pkgs.callPackage ./fs-testing/initramfs/default.nix {
+      inherit hypercall fs-dump;
+    };
   in
   {
     packages.${system} = {
       default = suvi;
-      suvi = suvi;
-      qemu-suvi = qemu-suvi;
+      inherit suvi qemu-suvi hypercall fs-dump;
+
+      fs-testing = {
+        inherit kernels initramfs;
+        vms = pkgs.callPackage ./fs-testing/vms/default.nix {
+          inherit kernels initramfs;
+        };
+      };
     };
     
     devShells.${system}.default = pkgs.mkShell {
