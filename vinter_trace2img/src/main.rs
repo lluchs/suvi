@@ -114,9 +114,8 @@ struct JSONData {
     tech: String,
     fences: usize,
     crash_images: usize,
-    replay_image_missmatches: String,
     semantic_states: usize,
-    warnings: HashMap<WarningType, Vec<usize>>,
+    warnings: HashMap<WarningType, Vec<String>>,
     failed_recoveries: usize,
     trace_ms: u128,
     crash_image_ms: u128,
@@ -425,7 +424,7 @@ fn run_test1(
     generator_options: CrashImageGeneratorOptions,
     rerun_config: PartialRerunConfig,
     qemu_tracer: bool,
-) -> Result<(GenericCrashImageGenerator, PathBuf, usize, String)> {
+) -> Result<(GenericCrashImageGenerator, PathBuf, usize, Vec<String>)> {
     let mut fences_log_text = "fences";
     if matches!(
         generator_options.algorithm,
@@ -459,12 +458,13 @@ fn run_test1(
     }
 
     let mut fences_with_writes = 0;
-    let mut replay_image_missmatches = String::new();
+    let mut replay_image_missmatches = Vec::new();
 
     if rerun_config.crash_image {
         if !json {
             println!("Replaying trace...");
         }
+
         (fences_with_writes, replay_image_missmatches) = gen.replay().context("replay failed")?;
 
         if !json {
@@ -490,7 +490,7 @@ fn run_test1(
 }
 
 async fn run_test2(
-    t1_result: Result<(GenericCrashImageGenerator, PathBuf, usize, String)>,
+    t1_result: Result<(GenericCrashImageGenerator, PathBuf, usize, Vec<String>)>,
     rerun_config: PartialRerunConfig,
     json: bool,
     verbose: bool,
@@ -512,15 +512,31 @@ async fn run_test2(
 
     let now = Instant::now();
 
+    let mut text_warnings: HashMap<WarningType, Vec<String>> = HashMap::new();
+
+    for (what, fences) in &gen.warnings {
+        let mut vec = Vec::new();
+        for fence in fences {
+            vec.push(fence.to_string());
+        }
+        text_warnings.insert(what.clone(), vec);
+    }
+
+    for missmatch in replay_image_missmatches {
+        text_warnings
+            .entry(WarningType::ReplayImageMissmatch)
+            .or_insert_with(Vec::new)
+            .push(missmatch.to_string());
+    }
+
     let json_data = JSONData {
         vm,
         test: test.file_stem().unwrap().to_str().unwrap().to_string(),
         tech: tech_config,
         fences: fences_with_writes,
         crash_images: gen.crash_images.len(),
-        replay_image_missmatches,
         semantic_states: gen.semantic_states.len(),
-        warnings: gen.warnings.clone(),
+        warnings: text_warnings,
         failed_recoveries: gen.get_failed_recovery_count(),
         trace_ms: if rerun_config.trace {
             if !rerun_config.crash_image {

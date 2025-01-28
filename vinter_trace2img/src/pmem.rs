@@ -577,6 +577,8 @@ pub enum WarningType {
     FenceWithoutPendingLines,
     /// There were dirty cache lines that were read at the last fence, but not at the current one.
     HeuristicReadsSetShrinkedButDirty,
+    /// The replay image does not match the original image on record.
+    ReplayImageMissmatch,
 }
 
 /// A warning is an inaccuracy in the model that might lead to missed bugs.

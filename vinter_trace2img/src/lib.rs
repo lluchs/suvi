@@ -917,7 +917,7 @@ impl GenericCrashImageGenerator {
     }
 
     /// Replay the generated trace and generate crash images.
-    pub fn replay(&mut self) -> Result<(usize, String)> {
+    pub fn replay(&mut self) -> Result<(usize, Vec<String>)> {
         use std::collections::hash_map::Entry;
 
         let mut current_writes = false;
@@ -1075,7 +1075,7 @@ impl GenericCrashImageGenerator {
             final_images.push(self.output_dir.join("final.img"));
         }
 
-        let mut replay_image_missmatches = String::new();
+        let mut replay_image_missmatches = Vec::new();
 
         for final_path in final_images {
             if let Ok(mut final_img) = File::open(final_path.clone()) {
@@ -1095,17 +1095,13 @@ impl GenericCrashImageGenerator {
                         println!("     final:  {}", final_hash);
                     } else {
                         if replay_image_missmatches.is_empty() {
-                            replay_image_missmatches
-                                .push_str(format!("replay:{}", replay_hash).as_str());
+                            replay_image_missmatches.push(format!("replay: {}", replay_hash));
                         }
-                        replay_image_missmatches.push_str(
-                            format!(
-                                ",{}:{}",
-                                final_path.file_name().unwrap().to_str().unwrap(),
-                                final_hash
-                            )
-                            .as_str(),
-                        );
+                        replay_image_missmatches.push(format!(
+                            "{}: {}",
+                            final_path.file_name().unwrap().to_str().unwrap(),
+                            final_hash
+                        ));
                     }
                 }
             } else {
