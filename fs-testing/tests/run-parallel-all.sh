@@ -9,12 +9,12 @@ results=results/run_rust_parallel_all
 
 rm -rf "$results"
 mkdir -p "$results"
-vms=("vm_pmfs" "vm_nova" "vm_nova-protection")
 
 usage() {
 	echo "Usage: $script [options]"
 	echo "Options:"
 	echo " -P <num>: Analyze with <num> parallel instances (default 1)"
+	echo " --vm <vm>: Test this VM (default: vm_pmfs, vm_nova, vm_nova-protection)"
 	echo " -g (n)one, (d)efault, (f)pt: Specify the used heuristic generator"
 	echo " -(j)son: Create a JSON output instead of the default, human readable text"
 	echo " -(v)erbose: Show verbose duration timings (always included in json)"
@@ -26,6 +26,7 @@ parallel=1
 generator="default"
 use_and_parse_json=false
 options=()
+vms=()
 
 while [[ "${1-}" = -* ]]; do
 	case "$1" in
@@ -44,6 +45,10 @@ while [[ "${1-}" = -* ]]; do
 			exit 0
 			;;
 		esac
+		;;
+	--vm)
+		vms+=("$2")
+		shift
 		;;
 	-j | --json)
 		use_and_parse_json=true
@@ -65,6 +70,17 @@ while [[ "${1-}" = -* ]]; do
 	esac
 
 	shift
+done
+
+if [[ "${#vms[@]}" -eq 0 ]]; then
+	vms=("vm_pmfs" "vm_nova" "vm_nova-protection")
+fi
+
+for vm in "${vms[@]}"; do
+	if ! [[ -e "$vmsdir/$vm.yaml" ]]; then
+		echo >/dev/stderr "VM $vm does not exist in $vmsdir"
+		exit 1
+	fi
 done
 
 for vm in "${vms[@]}"; do
