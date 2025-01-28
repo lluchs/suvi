@@ -17,3 +17,5 @@ vm:
   initrd: '../initramfs/initramfs.cpio.gz'
   system_map: '../linux/nova_build/System.map'
   wine_workaround: false
+  run_on_pmem: true
+  run_on_nvme: false

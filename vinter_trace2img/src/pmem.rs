@@ -12,10 +12,12 @@ use colored::{ColoredString, Colorize};
 use itertools::Itertools;
 use memory_image::{MemoryImage, MemoryImageMmap};
 use serde::Serialize;
-use vinter_common::trace::TraceEntry;
-use vinter_common::{trace, CrashMetadata, CrashPersistenceType, IncludeNT};
+use vinter_common::trace::{PmemTraceEntry, TraceEntry};
+use vinter_common::{
+    config::{CacheMode, CrashImageGeneratorOptions},
+    trace, CrashMetadata, CrashPersistenceType, IncludeNT,
+};
 
-use crate::config::{CacheMode, CrashImageGeneratorOptions};
 use crate::set::random_subsets_limit;
 
 /// A bitmap with accessed bits for every byte in a cacheline.
@@ -64,9 +66,13 @@ impl AccessedMemory {
                 TraceEntry::Hypercall { action, .. } if action == "success" => {
                     success = true;
                 }
-                TraceEntry::Read { address, size, .. } => {
-                    accessed.access_range(address..(address + size));
-                }
+                TraceEntry::Pmem { event, .. } => match event {
+                    PmemTraceEntry::Read { address, size, .. } => {
+                        let address = address as usize;
+                        accessed.access_range(address..(address + size));
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }

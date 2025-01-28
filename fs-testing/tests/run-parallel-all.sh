@@ -3,8 +3,8 @@ set -eu -o pipefail
 
 script=$0
 testsdir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-vmsdir=$testsdir/../vms
-base=$testsdir/../..
+: ${vmsdir:=$testsdir/../vms}
+: ${bin:=$testsdir/../../target/release}
 results=results/run_rust_parallel_all
 
 rm -rf "$results"
@@ -19,6 +19,7 @@ usage() {
 	echo " -(j)son: Create a JSON output instead of the default, human readable text"
 	echo " -(v)erbose: Show verbose duration timings (always included in json)"
 	echo " -(k)ernel-stacktrace: Always include kernel stacktrace in trace"
+	echo " -(q)emu-tracer: Use the QEMU based tracer from permanent"
 }
 
 parallel=1
@@ -54,6 +55,9 @@ while [[ "${1-}" = -* ]]; do
 	-k | --kernel-stacktrace)
 		options+=("--kernel-stacktrace")
 		;;
+	-q | --qemu-tracer)
+		options+=("--qemu-tracer")
+		;;
 	--help | -h | *)
 		usage
 		exit 0
@@ -69,7 +73,7 @@ for vm in "${vms[@]}"; do
 
 		jq -s "add" $results/rust_parallel_results.json $results/empty_vm.json >$results/rust_parallel_results.json.tmp && mv $results/rust_parallel_results.json.tmp $results/rust_parallel_results.json
 
-		find "$testsdir" -name "test_*.yaml" | xargs -Ipath basename path .yaml | xargs -Itestname -P "$parallel" "$base/target/release/vinter_trace2img" analyze -g${generator} --json "${options[@]}" --output-dir "$results" "$vmsdir/$vm.yaml" "$testsdir/testname.yaml" | tee /dev/tty | sed 's/"/\\"/g' | xargs -d'\n' -I fulljsonstring bash -c "j=\"fulljsonstring\"; jq \".${vm//[^[:alnum:]]/_}.results += [\"\$j\"]\" $results/rust_parallel_results.json > $results/rust_parallel_results.json.tmp && mv $results/rust_parallel_results.json.tmp $results/rust_parallel_results.json"
+		find "$testsdir" -name "test_*.yaml" | xargs -Ipath basename path .yaml | xargs -Itestname -P "$parallel" "$bin/vinter_trace2img" analyze -g${generator} --json "${options[@]}" --output-dir "$results" "$vmsdir/$vm.yaml" "$testsdir/testname.yaml" | tee /dev/tty | sed 's/"/\\"/g' | xargs -d'\n' -I fulljsonstring bash -c "j=\"fulljsonstring\"; jq \".${vm//[^[:alnum:]]/_}.results += [\"\$j\"]\" $results/rust_parallel_results.json > $results/rust_parallel_results.json.tmp && mv $results/rust_parallel_results.json.tmp $results/rust_parallel_results.json"
 
 		t=$(jq "[.${vm//[^[:alnum:]]/_} | .results[] | .trace_ms] | reduce .[] as \$num (0; .+\$num)" $results/rust_parallel_results.json)
 
@@ -85,6 +89,6 @@ for vm in "${vms[@]}"; do
 
 		jq ".${vm//[^[:alnum:]]/_}.results = $sorted_results" $results/rust_parallel_results.json >$results/rust_parallel_results.json.tmp && mv $results/rust_parallel_results.json.tmp $results/rust_parallel_results.json
 	else
-		find "$testsdir" -name "test_*.yaml" | xargs -Ipath basename path .yaml | xargs -Itestname -P "$parallel" "$base/target/release/vinter_trace2img" analyze -g${generator} "${options[@]}" --output-dir "$results" "$vmsdir/$vm.yaml" "$testsdir/testname.yaml"
+		find "$testsdir" -name "test_*.yaml" | xargs -Ipath basename path .yaml | xargs -Itestname -P "$parallel" "$bin/vinter_trace2img" analyze -g${generator} "${options[@]}" --output-dir "$results" "$vmsdir/$vm.yaml" "$testsdir/testname.yaml"
 	fi
 done

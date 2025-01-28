@@ -5,6 +5,7 @@ use std::{collections::HashMap, fs::File, io::BufReader, path::PathBuf, time::In
 
 use anyhow::{bail, Context, Result};
 use colored::Colorize;
+use vinter_common::trace::PmemTraceEntry;
 use vinter_common::{
     fptree::FailurePointTree,
     trace::{self, TraceEntry},
@@ -19,7 +20,10 @@ pub struct TraceFilter {
     pub read: bool,
     pub write: bool,
     pub fence: bool,
-    pub flush: bool,
+    pub clflush: bool,
+    pub clflushopt: bool,
+    pub clwb: bool,
+    pub wbinvd: bool,
     pub hypercall: bool,
 }
 
@@ -29,7 +33,10 @@ impl TraceFilter {
             read: initial_value,
             write: initial_value,
             fence: initial_value,
-            flush: initial_value,
+            clflush: initial_value,
+            clflushopt: initial_value,
+            clwb: initial_value,
+            wbinvd: initial_value,
             hypercall: initial_value,
         }
     }
@@ -37,7 +44,10 @@ impl TraceFilter {
         self.read = new_value;
         self.write = new_value;
         self.fence = new_value;
-        self.flush = new_value;
+        self.clflush = new_value;
+        self.clflushopt = new_value;
+        self.clwb = new_value;
+        self.wbinvd = new_value;
         self.hypercall = new_value;
     }
 }
@@ -187,7 +197,22 @@ impl TraceAnalyzer {
                         tf.fence = true;
                     }
                     "flush" => {
-                        tf.flush = true;
+                        tf.clflush = true;
+                        tf.clflushopt = true;
+                        tf.clwb = true;
+                        tf.wbinvd = true;
+                    }
+                    "clflush" => {
+                        tf.clflush = true;
+                    }
+                    "clflushopt" => {
+                        tf.clflushopt = true;
+                    }
+                    "clwb" => {
+                        tf.clwb = true;
+                    }
+                    "wbinvd" => {
+                        tf.wbinvd = true;
                     }
                     "hypercall" => {
                         tf.hypercall = true;
@@ -240,81 +265,6 @@ impl TraceAnalyzer {
             let entry = entry?;
 
             match entry.clone() {
-                TraceEntry::Write {
-                    id,
-                    address,
-                    metadata,
-                    size,
-                    content,
-                    non_temporal,
-                    ..
-                } => {
-                    if trace_filter.write && filter_lines(address) {
-                        print_trace_line(
-                            id,
-                            if non_temporal { "NT-Write" } else { "Write " },
-                            Some(address),
-                            Some(&format!("size {}", size)),
-                        );
-                        print_content(&content);
-
-                        let mut stacktrace = String::new();
-                        get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
-                        print!("{}", stacktrace);
-
-                        have_fenced_instr = true;
-                    }
-                }
-                TraceEntry::Fence {
-                    id,
-                    mnemonic,
-                    metadata,
-                    ..
-                } => {
-                    if trace_filter.fence && (!filtering_lines || have_fenced_instr) {
-                        print_trace_line(id, "Fence", None, Some(&mnemonic));
-
-                        let mut stacktrace = String::new();
-                        get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
-                        print!("{}", stacktrace);
-
-                        have_fenced_instr = false;
-                    }
-                }
-                TraceEntry::Flush {
-                    id,
-                    address,
-                    mnemonic,
-                    metadata,
-                    ..
-                } => {
-                    if trace_filter.flush && filter_lines(address) {
-                        print_trace_line(id, "Flush", Some(address), Some(&mnemonic));
-
-                        let mut stacktrace = String::new();
-                        get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
-                        print!("{}", stacktrace);
-
-                        have_fenced_instr = true;
-                    }
-                }
-                TraceEntry::Read {
-                    id,
-                    address,
-                    size,
-                    content,
-                    ..
-                } => {
-                    if trace_filter.read && filter_lines(address) {
-                        print_trace_line(
-                            id,
-                            "Read",
-                            Some(address),
-                            Some(&format!("size {}", size)),
-                        );
-                        print_content(&content);
-                    }
-                }
                 TraceEntry::Hypercall {
                     id, action, value, ..
                 } => {
@@ -326,6 +276,134 @@ impl TraceAnalyzer {
                             Some(&format!("{} {}", action, value)),
                         );
                     }
+                }
+                TraceEntry::Pmem { id, event } => match event.clone() {
+                    PmemTraceEntry::Write {
+                        address,
+                        metadata,
+                        size,
+                        content,
+                        non_temporal,
+                        ..
+                    } => {
+                        let usizeaddress = address.try_into().unwrap();
+                        if trace_filter.write && filter_lines(usizeaddress) {
+                            print_trace_line(
+                                id,
+                                if non_temporal { "NT-Write" } else { "Write " },
+                                Some(usizeaddress),
+                                Some(&format!("size {}", size)),
+                            );
+                            print_content(&content);
+
+                            let mut stacktrace = String::new();
+                            get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
+                            print!("{}", stacktrace);
+
+                            have_fenced_instr = true;
+                        }
+                    }
+                    PmemTraceEntry::Fence {
+                        mnemonic, metadata, ..
+                    } => {
+                        if trace_filter.fence && (!filtering_lines || have_fenced_instr) {
+                            print_trace_line(id, "Fence", None, Some(&mnemonic));
+
+                            let mut stacktrace = String::new();
+                            get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
+                            print!("{}", stacktrace);
+
+                            have_fenced_instr = false;
+                        }
+                    }
+                    PmemTraceEntry::Clflush {
+                        mnemonic,
+                        address,
+                        metadata,
+                    } => {
+                        let usizeaddress = address.try_into().unwrap();
+                        if trace_filter.clflush && filter_lines(usizeaddress) {
+                            print_trace_line(
+                                id,
+                                "Flush (Clflush)",
+                                Some(usizeaddress),
+                                Some(&mnemonic),
+                            );
+
+                            let mut stacktrace = String::new();
+                            get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
+                            print!("{}", stacktrace);
+
+                            have_fenced_instr = true;
+                        }
+                    }
+                    PmemTraceEntry::Clflushopt {
+                        mnemonic,
+                        address,
+                        metadata,
+                    } => {
+                        let usizeaddress = address.try_into().unwrap();
+                        if trace_filter.clflushopt && filter_lines(usizeaddress) {
+                            print_trace_line(
+                                id,
+                                "Flush (Clflushopt)",
+                                Some(usizeaddress),
+                                Some(&mnemonic),
+                            );
+
+                            let mut stacktrace = String::new();
+                            get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
+                            print!("{}", stacktrace);
+
+                            have_fenced_instr = true;
+                        }
+                    }
+                    PmemTraceEntry::Clwb {
+                        mnemonic,
+                        address,
+                        metadata,
+                    } => {
+                        let usizeaddress = address.try_into().unwrap();
+                        if trace_filter.clwb && filter_lines(usizeaddress) {
+                            print_trace_line(
+                                id,
+                                "Flush (Clwb)",
+                                Some(usizeaddress),
+                                Some(&mnemonic),
+                            );
+
+                            let mut stacktrace = String::new();
+                            get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
+                            print!("{}", stacktrace);
+
+                            have_fenced_instr = true;
+                        }
+                    }
+                    PmemTraceEntry::Wbinvd => {
+                        if trace_filter.wbinvd {
+                            print_trace_line(id, "Flush (Wbinvd)", None, None);
+                        }
+                    }
+                    PmemTraceEntry::Read {
+                        address,
+                        size,
+                        content,
+                        ..
+                    } => {
+                        let usizeaddress = address.try_into().unwrap();
+                        if trace_filter.read && filter_lines(usizeaddress) {
+                            print_trace_line(
+                                id,
+                                "Read",
+                                Some(usizeaddress),
+                                Some(&format!("size {}", size)),
+                            );
+                            print_content(&content);
+                        }
+                    }
+                },
+                TraceEntry::Nvme { event, .. } => {
+                    bail!("NVMe event not implemented: {:?}", event);
                 }
             }
         }
@@ -415,73 +493,12 @@ impl TraceAnalyzer {
         for entry in trace::parse_trace_file_bin(&mut file) {
             let entry = entry?;
             match entry.clone() {
-                TraceEntry::Write {
-                    id,
-                    address,
-                    size,
-                    non_temporal,
-                    metadata,
-                    ..
-                } => {
-                    if last_hypercall_checkpoint >= 0 {
-                        ta_entries += 1;
-                        if metadata.kernel_stacktrace.is_empty() {
-                            bail!("kernel_stacktrace is empty. Please regenerate trace with a kernel_stacktrace included.");
-                        }
-                        self.trace_entries.insert(id, entry);
-                        self.process_trace_entry_write(
-                            address,
-                            size,
-                            non_temporal,
-                            id,
-                            last_hypercall_checkpoint,
-                            metadata.kernel_stacktrace,
-                        );
-                    }
-                }
-                TraceEntry::Fence { id, metadata, .. } => {
-                    if last_hypercall_checkpoint >= 0 {
-                        ta_entries += 1;
-                        if metadata.kernel_stacktrace.is_empty() {
-                            bail!("kernel_stacktrace is empty. Please regenerate trace with a kernel_stacktrace included.");
-                        }
-                        self.trace_entries.insert(id, entry);
-                        self.process_trace_entry_fence(
-                            id,
-                            last_hypercall_checkpoint,
-                            metadata.kernel_stacktrace,
-                        );
-                    }
-                }
-                TraceEntry::Flush {
-                    id,
-                    mnemonic,
-                    address,
-                    metadata,
-                    ..
-                } => {
-                    if last_hypercall_checkpoint >= 0 {
-                        ta_entries += 1;
-                        if metadata.kernel_stacktrace.is_empty() {
-                            bail!("kernel_stacktrace is empty. Please regenerate trace with a kernel_stacktrace included.");
-                        }
-                        self.trace_entries.insert(id, entry);
-                        self.process_trace_entry_flush(
-                            &mnemonic,
-                            address,
-                            id,
-                            last_hypercall_checkpoint,
-                            metadata.kernel_stacktrace,
-                        );
-                    }
-                }
                 TraceEntry::Hypercall {
                     id, action, value, ..
                 } => match action.as_ref() {
                     "checkpoint" => {
                         if !pre_failure_success {
-                            last_hypercall_checkpoint =
-                                value.parse().context("invalid checkpoint value")?;
+                            last_hypercall_checkpoint = isize::from(value);
                             if previous_checkpoints.contains(&last_hypercall_checkpoint) {
                                 bail!(
                                     "duplicate checkpoint id {} at trace_id {}",
@@ -501,7 +518,81 @@ impl TraceAnalyzer {
                     }
                     _ => {}
                 },
-                _ => (),
+
+                TraceEntry::Pmem { id, event } => match event.clone() {
+                    PmemTraceEntry::Write {
+                        address,
+                        size,
+                        non_temporal,
+                        metadata,
+                        ..
+                    } => {
+                        if last_hypercall_checkpoint >= 0 {
+                            ta_entries += 1;
+                            if metadata.kernel_stacktrace.is_empty() {
+                                bail!("kernel_stacktrace is empty. Please regenerate trace with a kernel_stacktrace included.");
+                            }
+                            self.trace_entries.insert(id, entry);
+                            self.process_trace_entry_write(
+                                address.try_into().unwrap(),
+                                size,
+                                non_temporal,
+                                id,
+                                last_hypercall_checkpoint,
+                                metadata.kernel_stacktrace,
+                            );
+                        }
+                    }
+                    PmemTraceEntry::Fence { metadata, .. } => {
+                        if last_hypercall_checkpoint >= 0 {
+                            ta_entries += 1;
+                            if metadata.kernel_stacktrace.is_empty() {
+                                bail!("kernel_stacktrace is empty. Please regenerate trace with a kernel_stacktrace included.");
+                            }
+                            self.trace_entries.insert(id, entry);
+                            self.process_trace_entry_fence(
+                                id,
+                                last_hypercall_checkpoint,
+                                metadata.kernel_stacktrace,
+                            );
+                        }
+                    }
+                    PmemTraceEntry::Clflush {
+                        mnemonic,
+                        address,
+                        metadata,
+                    }
+                    | PmemTraceEntry::Clflushopt {
+                        mnemonic,
+                        address,
+                        metadata,
+                    }
+                    | PmemTraceEntry::Clwb {
+                        mnemonic,
+                        address,
+                        metadata,
+                    } => {
+                        if last_hypercall_checkpoint >= 0 {
+                            ta_entries += 1;
+                            if metadata.kernel_stacktrace.is_empty() {
+                                bail!("kernel_stacktrace is empty. Please regenerate trace with a kernel_stacktrace included.");
+                            }
+                            self.trace_entries.insert(id, entry);
+                            self.process_trace_entry_flush(
+                                &mnemonic,
+                                address.try_into().unwrap(),
+                                id,
+                                last_hypercall_checkpoint,
+                                metadata.kernel_stacktrace,
+                            );
+                        }
+                    }
+                    PmemTraceEntry::Read { .. } => {}
+                    PmemTraceEntry::Wbinvd => todo!(),
+                },
+                TraceEntry::Nvme { .. } => {
+                    bail!("NVMe event not implemented: {:?}", entry);
+                }
             }
         }
 
@@ -521,25 +612,30 @@ impl TraceAnalyzer {
             writeln!(formatted_output_string, "  Responsible Trace Entries:",).unwrap();
             for entry in &bug.trace_entries {
                 match entry {
-                    TraceEntry::Write { metadata, .. }
-                    | TraceEntry::Fence { metadata, .. }
-                    | TraceEntry::Flush { metadata, .. } => {
-                        if verbose {
-                            writeln!(formatted_output_string, "  - {:?}", entry).unwrap();
-                        } else {
-                            writeln!(formatted_output_string, "  - {:?}", entry.to_id_entry())
-                                .unwrap();
-                        }
+                    TraceEntry::Pmem { event, .. } => match event {
+                        PmemTraceEntry::Write { metadata, .. }
+                        | PmemTraceEntry::Fence { metadata, .. } => {
+                            if verbose {
+                                writeln!(formatted_output_string, "  - {:?}", entry).unwrap();
+                            } else {
+                                writeln!(formatted_output_string, "  - {:?}", entry.to_id_entry())
+                                    .unwrap();
+                            }
 
-                        let mut stacktrace = String::new();
-                        get_kernel_stacktrace!(metadata; a2l; stacktrace; 6);
+                            let mut stacktrace = String::new();
+                            get_kernel_stacktrace!(metadata; a2l; stacktrace; 6);
 
-                        if !stacktrace.is_empty() {
-                            writeln!(formatted_output_string, "    Kernel Symbols:").unwrap();
-                            write!(formatted_output_string, "{}", stacktrace).unwrap();
+                            if !stacktrace.is_empty() {
+                                writeln!(formatted_output_string, "    Kernel Symbols:").unwrap();
+                                write!(formatted_output_string, "{}", stacktrace).unwrap();
+                            }
                         }
+                        _ => bail!("Unexpected bug entry."),
+                    },
+                    TraceEntry::Nvme { .. } => {
+                        bail!("NVMe event not implemented: {:?}", entry);
                     }
-                    _ => bail!("Unexpected bug entry."),
+                    TraceEntry::Hypercall { .. } => {}
                 }
             }
             writeln!(formatted_output_string, "").unwrap();
@@ -575,7 +671,7 @@ impl TraceAnalyzer {
                         || Self::source_store_contains_target_store(
                             k,
                             v.size,
-                            address,
+                            address.try_into().unwrap(),
                             address + size,
                         )
                     {

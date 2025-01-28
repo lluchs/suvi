@@ -2,8 +2,9 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fmt::Display};
 
+
 /// Format of the VM definition.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Debug, PartialEq, Deserialize, Clone)]
 pub struct VM {
     /// Start of PMEM area in physical memory.
     pub pmem_start: u64,
@@ -20,10 +21,15 @@ pub struct VM {
     /// Apply WineFS Workarounds
     pub wine_workaround: bool,
     pub load_pmem: Option<String>,
+    pub run_on_pmem: bool,
+    pub run_on_nvme: bool,
+    pub kernel: String,
+    pub initrd: String,
+
 }
 
 /// Format of the VM configuration file.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Debug, PartialEq, Deserialize, Clone)]
 pub struct Config {
     pub commands: HashMap<String, String>,
     pub vm: VM,
@@ -83,4 +89,13 @@ impl Default for CrashImageGeneratorOptions {
             max_partial_write_count: 16,
         }
     }
+}
+
+/// Format of a test configuration file.
+#[derive(Debug, PartialEq, Deserialize, Clone)]
+pub struct Test {
+    pub trace_cmd_suffix: String,
+    pub checkpoint_range: Option<(isize, isize)>,
+    pub dump_cmd_suffix: String,
+    pub load_pmem: Option<String>,
 }

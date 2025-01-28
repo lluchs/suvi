@@ -1,5 +1,6 @@
 use anyhow::{bail, Context, Result};
 use crossbeam_channel::select;
+use iced_x86::Mnemonic;
 use lazy_static::lazy_static;
 use panda::prelude::*;
 use panda::regs::Reg as PandaReg;
@@ -10,10 +11,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 
-use vinter_common::trace::{new_trace_writer_bin, Metadata, TraceEntry};
+use vinter_common::trace::{new_trace_writer_bin, Metadata, PmemTraceEntry, TraceEntry};
 
 mod disasm;
 use disasm::disassemble_at;
+
+mod pipe;
+pub mod tracer;
+mod vm;
 
 lazy_static! {
     static ref ARGS: Args = Args::from_panda_args();
@@ -223,7 +228,7 @@ impl BeginWhere {
             fence: true,
             hypercall: true,
             trace_rw,
-            trace_ff
+            trace_ff,
         }
     }
 
@@ -241,7 +246,7 @@ impl BeginWhere {
             fence: false,
             hypercall: false,
             trace_rw,
-            trace_ff
+            trace_ff,
         }
     }
 
@@ -264,35 +269,44 @@ impl BeginWhere {
         }
 
         match trace_entry {
-            TraceEntry::Read { .. } => {
-                if self.read {
-                    self.enable_all();
-                }
-                self.read
-            }
-            TraceEntry::Write { .. } => {
-                if self.write {
-                    self.enable_all();
-                }
-                self.write
-            }
-            TraceEntry::Flush { .. } => {
-                if self.flush {
-                    self.enable_all();
-                }
-                self.flush
-            }
-            TraceEntry::Fence { .. } => {
-                if self.fence {
-                    self.enable_all();
-                }
-                self.fence
-            }
             TraceEntry::Hypercall { .. } => {
                 if self.hypercall {
                     self.enable_all();
                 }
                 self.hypercall
+            }
+            TraceEntry::Pmem { event, .. } => match event {
+                PmemTraceEntry::Read { .. } => {
+                    if self.read {
+                        self.enable_all();
+                    }
+                    self.read
+                }
+                PmemTraceEntry::Write { .. } => {
+                    if self.write {
+                        self.enable_all();
+                    }
+                    self.write
+                }
+                PmemTraceEntry::Clflush { .. }
+                | PmemTraceEntry::Clflushopt { .. }
+                | PmemTraceEntry::Clwb { .. }
+                | PmemTraceEntry::Wbinvd => {
+                    if self.flush {
+                        self.enable_all();
+                    }
+                    self.flush
+                }
+                PmemTraceEntry::Fence { .. } => {
+                    if self.fence {
+                        self.enable_all();
+                    }
+                    self.fence
+                }
+            },
+            TraceEntry::Nvme { event, .. } => {
+                println!("nvme Event not implemented to trace: {:?}", event);
+                false
             }
         }
     }
@@ -409,11 +423,13 @@ fn init() -> Result<TracerState> {
                     return;
                 }
                 trace_send
-                    .send(TraceEntry::Read {
+                    .send(TraceEntry::Pmem {
                         id: id.fetch_add(1, Ordering::Relaxed),
-                        address: (addr - ARGS.pmem_start).try_into().unwrap(),
-                        size,
-                        content: unsafe { from_buf_raw(buf, size) },
+                        event: PmemTraceEntry::Read {
+                            address: (addr - ARGS.pmem_start).try_into().unwrap(),
+                            size,
+                            content: unsafe { from_buf_raw(buf, size) },
+                        },
                     })
                     .expect("failed writing trace");
             },
@@ -444,13 +460,15 @@ fn init() -> Result<TracerState> {
                 };
 
                 trace_send
-                    .send(TraceEntry::Write {
+                    .send(TraceEntry::Pmem {
                         id: id.fetch_add(1, Ordering::Relaxed),
-                        address: (addr - ARGS.pmem_start).try_into().unwrap(),
-                        size,
-                        content: unsafe { from_buf_raw(buf, size) },
-                        non_temporal: insn.is_nt(),
-                        metadata: metadata(cpu_state, metadata_what),
+                        event: PmemTraceEntry::Write {
+                            address: (addr - ARGS.pmem_start).try_into().unwrap(),
+                            size,
+                            content: unsafe { from_buf_raw(buf, size) },
+                            non_temporal: insn.is_nt(),
+                            metadata: metadata(cpu_state, metadata_what),
+                        },
                     })
                     .expect("failed writing trace");
             },
@@ -491,17 +509,19 @@ fn init() -> Result<TracerState> {
                     .is_ok()
                 {
                     trace_send
-                        .send(TraceEntry::Fence {
+                        .send(TraceEntry::Pmem {
                             id: id.fetch_add(1, Ordering::Relaxed),
-                            mnemonic,
-                            metadata: metadata(cpu_state, metadata_what),
+                            event: PmemTraceEntry::Fence {
+                                mnemonic,
+                                metadata: metadata(cpu_state, metadata_what),
+                            },
                         })
                         .expect("failed writing trace");
                 }
             } else if insn.is_flush() {
                 have_writes.store(true, Ordering::Relaxed);
                 // Record the physical address for cache flushes.
-                let address: Option<usize> = if insn.need_va() {
+                let address: Option<u64> = if insn.need_va() {
                     if let Some(virtual_addr) = insn.va(cpu_state) {
                         match panda::mem::virt_to_phys(cpu_state, virtual_addr) {
                             Some(physical_addr) => {
@@ -531,12 +551,27 @@ fn init() -> Result<TracerState> {
                 };
 
                 trace_send
-                    .send(TraceEntry::Flush {
+                    .send(TraceEntry::Pmem {
                         id: id.fetch_add(1, Ordering::Relaxed),
-                        // wbinvd does not have an address, assume everything else works.
-                        address: address.unwrap_or(0),
-                        mnemonic,
-                        metadata: metadata(cpu_state, metadata_what),
+                        event: match insn.instr.mnemonic() {
+                            Mnemonic::Clflush => PmemTraceEntry::Clflush {
+                                address: address.unwrap_or(0),
+                                mnemonic,
+                                metadata: metadata(cpu_state, metadata_what),
+                            },
+                            Mnemonic::Clflushopt => PmemTraceEntry::Clflushopt {
+                                address: address.unwrap_or(0),
+                                mnemonic,
+                                metadata: metadata(cpu_state, metadata_what),
+                            },
+                            Mnemonic::Clwb => PmemTraceEntry::Clwb {
+                                address: address.unwrap_or(0),
+                                mnemonic,
+                                metadata: metadata(cpu_state, metadata_what),
+                            },
+                            Mnemonic::Wbinvd => PmemTraceEntry::Wbinvd, // wbinvd does not have an address, assume everything else works
+                            _ => unreachable!(),
+                        },
                     })
                     .expect("failed writing trace");
             }
@@ -554,7 +589,15 @@ fn init() -> Result<TracerState> {
             let rbx = panda::regs::get_reg(cpu_state, PandaReg::RBX);
             let rcx = panda::regs::get_reg(cpu_state, PandaReg::RCX);
             let action = cpu_state.mem_read_string(rbx);
-            let value = cpu_state.mem_read_string(rcx);
+            let valuestring = cpu_state.mem_read_string(rcx);
+            let value = if valuestring.parse::<u8>().is_ok() {
+                valuestring
+                    .parse()
+                    .context("invalid hypercall value")
+                    .unwrap()
+            } else {
+                0
+            };
             trace_send
                 .send(TraceEntry::Hypercall {
                     id: id.fetch_add(1, Ordering::Relaxed),
@@ -594,4 +637,54 @@ fn uninit(state: TracerState) -> Result<()> {
         .join()
         .expect("could not join writer thread");
     Ok(())
+}
+
+/// configuration for a single tracing operation
+#[derive(Clone)]
+pub struct WorkDir {
+    dir: String,
+}
+
+impl WorkDir {
+    pub fn new(work_dir: &String) -> Self {
+        Self {
+            dir: format!("{}", work_dir),
+        }
+    }
+
+    pub fn work_dir(&self) -> String {
+        self.dir.clone()
+    }
+
+    pub fn pipe_path(&self) -> String {
+        format!("{}/pipe", self.dir)
+    }
+
+    pub fn trace_path(&self) -> String {
+        format!("{}/trace.bin", self.dir)
+    }
+
+    pub fn pmem_image_path(&self) -> String {
+        format!("{}/pmem.raw", self.dir)
+    }
+
+    pub fn nvme_image_path(&self) -> String {
+        format!("{}/nvme.raw", self.dir)
+    }
+
+    pub fn pmem_base_image_path(&self) -> String {
+        format!("{}/pmem_base.raw", self.dir)
+    }
+
+    pub fn nvme_base_image_path(&self) -> String {
+        format!("{}/nvme_base.raw", self.dir)
+    }
+
+    pub fn log_path(&self) -> String {
+        format!("{}/log", self.dir)
+    }
+
+    pub fn io_log_path(&self) -> String {
+        format!("{}/io_log", self.dir)
+    }
 }

@@ -1,11 +1,14 @@
 use std::io::{BufRead, Read, Write};
 
-use anyhow::{bail, Context, Result};
+use enumset::{EnumSet, EnumSetType};
+
+use anyhow::Result;
 use bincode::{Decode, Encode};
+use serde::{Deserialize, Serialize};
 
 const BINCODE_CONFIG: bincode::config::Configuration = bincode::config::standard();
 
-#[derive(Debug, Default, Clone, Encode, Decode)]
+#[derive(Debug, Default, Clone, Encode, Decode, Deserialize, Serialize)]
 pub struct Metadata {
     /// current program counter
     pub pc: u64,
@@ -15,37 +18,70 @@ pub struct Metadata {
     pub kernel_stacktrace: Vec<u64>,
 }
 
-#[derive(Debug, Encode, Decode, Clone)]
-pub enum TraceEntry {
+#[derive(Debug, Encode, Decode, Clone, Deserialize, Serialize)]
+pub enum PmemTraceEntry {
     Write {
-        id: usize,
-        address: usize,
+        address: u64,
         size: usize,
         content: Vec<u8>,
         non_temporal: bool,
         metadata: Metadata,
     },
     Fence {
-        id: usize,
         mnemonic: String,
         metadata: Metadata,
     },
-    Flush {
-        id: usize,
+    Clflush {
         mnemonic: String,
-        address: usize,
+        address: u64,
+        metadata: Metadata,
+    },
+    Clflushopt {
+        mnemonic: String,
+        address: u64,
+        metadata: Metadata,
+    },
+    Clwb {
+        mnemonic: String,
+        address: u64,
         metadata: Metadata,
     },
     Read {
-        id: usize,
-        address: usize,
+        address: u64,
         size: usize,
         content: Vec<u8>,
+    },
+    Wbinvd,
+}
+
+#[derive(Clone, Debug, Decode, Encode, Serialize, Deserialize)]
+pub enum NvmeTraceEntry {
+    Read {
+        offset: u64,
+        length: u64,
+    },
+    Write {
+        offset: u64,
+        length: u64,
+        data: Vec<u8>,
+    },
+    Flush,
+}
+
+#[derive(Clone, Debug, Decode, Encode, Serialize, Deserialize)]
+pub enum TraceEntry {
+    Pmem {
+        id: usize,
+        event: PmemTraceEntry,
+    },
+    Nvme {
+        id: usize,
+        event: NvmeTraceEntry,
     },
     Hypercall {
         id: usize,
         action: String,
-        value: String,
+        value: u8,
     },
 }
 
@@ -54,8 +90,12 @@ pub enum IDTraceEntry {
     Write { id: usize },
     Fence { id: usize },
     Flush { id: usize },
+    Clflush { id: usize },
+    Clflushopt { id: usize },
+    Clwb { id: usize },
     Read { id: usize },
     Hypercall { id: usize },
+    Wbinvd,
 }
 
 impl TraceEntry {
@@ -74,10 +114,20 @@ impl TraceEntry {
 
     pub fn to_id_entry(&self) -> IDTraceEntry {
         match self {
-            TraceEntry::Write { id, .. } => IDTraceEntry::Write { id: *id },
-            TraceEntry::Fence { id, .. } => IDTraceEntry::Fence { id: *id },
-            TraceEntry::Flush { id, .. } => IDTraceEntry::Flush { id: *id },
-            TraceEntry::Read { id, .. } => IDTraceEntry::Read { id: *id },
+            TraceEntry::Pmem { id, event } => match event {
+                PmemTraceEntry::Write { .. } => IDTraceEntry::Write { id: *id },
+                PmemTraceEntry::Fence { .. } => IDTraceEntry::Fence { id: *id },
+                PmemTraceEntry::Clflush { .. } => IDTraceEntry::Clflush { id: *id },
+                PmemTraceEntry::Clflushopt { .. } => IDTraceEntry::Clflushopt { id: *id },
+                PmemTraceEntry::Clwb { .. } => IDTraceEntry::Clwb { id: *id },
+                PmemTraceEntry::Read { .. } => IDTraceEntry::Read { id: *id },
+                PmemTraceEntry::Wbinvd => IDTraceEntry::Wbinvd,
+            },
+            TraceEntry::Nvme { id, event } => match event {
+                NvmeTraceEntry::Read { .. } => IDTraceEntry::Read { id: *id },
+                NvmeTraceEntry::Write { .. } => IDTraceEntry::Write { id: *id },
+                NvmeTraceEntry::Flush => IDTraceEntry::Flush { id: *id },
+            },
             TraceEntry::Hypercall { id, .. } => IDTraceEntry::Hypercall { id: *id },
         }
     }
@@ -123,107 +173,244 @@ pub fn parse_trace_file_bin<R: BufRead>(file: R) -> BinTraceIterator<snap::read:
     }
 }
 
-/// Parse a textual trace file.
-pub fn parse_trace_file_text(file: impl BufRead) -> impl Iterator<Item = Result<TraceEntry>> {
-    file.lines().enumerate().filter_map(move |(id, line)| {
-        lift_option((move || {
-            let line = line?;
-            let lineno = id + 1;
-            let cols: Vec<&str> = line.split(",").collect();
-            Ok(match cols[0] {
-                "write" => {
-                    if cols.len() != 6 {
-                        bail!("line {}: wrong number of write arguments", lineno);
+#[derive(Debug, EnumSetType)]
+pub enum TraceOption {
+    PmemRead,
+    PmemWrite,
+    PmemFence,
+    PmemFlush,
+
+    NvmeRead,
+    NvmeWrite,
+    NvmeFlush,
+
+    Hypercall,
+}
+
+impl TraceOption {
+    pub fn to_qemu_str(&self) -> &'static str {
+        match self {
+            TraceOption::PmemRead => "pmem_read",
+            TraceOption::PmemWrite => "pmem_write",
+            TraceOption::PmemFence => "pmem_fence",
+            TraceOption::PmemFlush => "pmem_flush",
+
+            TraceOption::NvmeRead => "nvme_read",
+            TraceOption::NvmeWrite => "nvme_write",
+            TraceOption::NvmeFlush => "nvme_flush",
+
+            TraceOption::Hypercall => "hypercall",
+        }
+    }
+
+    pub fn from_qemu_str(s: &str) -> Result<Self, ()> {
+        match s {
+            "pmem_read" => Ok(TraceOption::PmemRead),
+            "pmem_write" => Ok(TraceOption::PmemWrite),
+            "pmem_fence" => Ok(TraceOption::PmemFence),
+            "pmem_flush" => Ok(TraceOption::PmemFlush),
+
+            "nvme_read" => Ok(TraceOption::NvmeRead),
+            "nvme_write" => Ok(TraceOption::NvmeWrite),
+            "nvme_flush" => Ok(TraceOption::NvmeFlush),
+
+            "hypercall" => Ok(TraceOption::Hypercall),
+
+            _ => Err(()),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct QEMUBeginWhere {
+    all: bool,
+    pmem_read: bool,
+    pmem_write: bool,
+    pmem_fence: bool,
+    pmem_flush: bool,
+    nvme_read: bool,
+    nvme_write: bool,
+    nvme_flush: bool,
+    hypercall: bool,
+    active_trace_string: String,
+}
+
+/// When to start recording a trace
+impl QEMUBeginWhere {
+    pub fn all() -> QEMUBeginWhere {
+        QEMUBeginWhere {
+            all: true,
+            pmem_read: true,
+            pmem_write: true,
+            pmem_fence: true,
+            pmem_flush: true,
+            nvme_read: true,
+            nvme_write: true,
+            nvme_flush: true,
+            hypercall: true,
+            active_trace_string: "any".to_string(),
+        }
+    }
+
+    pub fn to_string(&self) -> String {
+        self.active_trace_string.clone()
+    }
+
+    pub fn from_string(s: &str) -> Result<QEMUBeginWhere> {
+        let begin_where_args: Vec<&str> = s.split("/").collect();
+        let mut begin_where = QEMUBeginWhere::none();
+        for arg in begin_where_args {
+            match arg {
+                "any" => begin_where.enable_all(),
+                _ => match TraceOption::from_qemu_str(arg) {
+                    Ok(opt) => {
+                        begin_where.enable(opt).unwrap();
                     }
-                    let address: usize = cols[1]
-                        .parse::<usize>()
-                        .with_context(|| format!("line {}: invalid address", lineno))?;
-                    let size: usize = cols[2]
-                        .parse::<usize>()
-                        .with_context(|| format!("line {}: invalid size", lineno))?;
-                    let content = hex::decode(cols[3])
-                        .with_context(|| format!("line {}: invalid content", lineno))?;
-                    let non_temporal = match cols[4] {
-                        "True" | "true" => true,
-                        "False" | "false" => false,
-                        other => {
-                            bail!("line {}: invalid NT flag {}", lineno, other);
-                        }
-                    };
-                    Some(TraceEntry::Write {
-                        id,
-                        address,
-                        size,
-                        content,
-                        non_temporal,
-                        metadata: Default::default(),
-                    })
+                    Err(()) => panic!("unknown begin_where argument: {}", arg),
+                },
+            }
+        }
+        Ok(begin_where)
+    }
+
+    fn enable_all(&mut self) {
+        self.all = true;
+    }
+
+    pub fn none() -> QEMUBeginWhere {
+        QEMUBeginWhere {
+            all: false,
+            pmem_read: false,
+            pmem_write: false,
+            pmem_fence: false,
+            pmem_flush: false,
+            nvme_read: false,
+            nvme_write: false,
+            nvme_flush: false,
+            hypercall: false,
+            active_trace_string: "".to_string(),
+        }
+    }
+
+    pub fn enable(&mut self, opt: TraceOption) -> Result<()> {
+        match opt {
+            TraceOption::PmemRead => self.pmem_read = true,
+            TraceOption::PmemWrite => self.pmem_write = true,
+            TraceOption::PmemFence => self.pmem_fence = true,
+            TraceOption::PmemFlush => self.pmem_flush = true,
+            TraceOption::NvmeRead => self.nvme_read = true,
+            TraceOption::NvmeWrite => self.nvme_write = true,
+            TraceOption::NvmeFlush => self.nvme_flush = true,
+            TraceOption::Hypercall => self.hypercall = true,
+        }
+        self.active_trace_string.push_str(opt.to_qemu_str());
+        self.active_trace_string.push('/');
+        self.active_trace_string.pop(); // remove last separator
+        Ok(())
+    }
+
+    pub fn should_trace(&mut self, opt: TraceOption) -> bool {
+        if self.all {
+            return true;
+        }
+        match opt {
+            TraceOption::PmemRead => {
+                if self.pmem_read {
+                    self.enable_all();
                 }
-                "insn" => {
-                    if cols.len() != 4 {
-                        bail!("line {}: wrong number of insn arguments", lineno);
-                    }
-                    let insn = cols[1];
-                    let address = if cols[2] == "" {
-                        None
-                    } else {
-                        // address might be outside of PMEM area, skip these silently ("performance bug")
-                        Some(
-                            cols[2]
-                                .parse::<usize>()
-                                .with_context(|| format!("line {}: invalid address", lineno))?,
-                        )
-                    };
-                    match insn {
-                        "mfence" | "sfence" | "wbinvd" | "xchg" => Some(TraceEntry::Fence {
-                            id,
-                            mnemonic: insn.to_string(),
-                            metadata: Default::default(),
-                        }),
-                        "clwb" | "clflush" => address.map(|address| TraceEntry::Flush {
-                            id,
-                            mnemonic: insn.to_string(),
-                            address,
-                            metadata: Default::default(),
-                        }),
-                        other => {
-                            bail!("line {}: unsupported instruction {}", lineno, other);
-                        }
-                    }
+                self.pmem_read
+            }
+            TraceOption::PmemWrite => {
+                if self.pmem_write {
+                    self.enable_all();
                 }
-                "read" => {
-                    if cols.len() != 4 {
-                        bail!("line {}: wrong number of read arguments", lineno);
-                    }
-                    let address: usize = cols[1]
-                        .parse::<usize>()
-                        .with_context(|| format!("line {}: invalid address", lineno))?;
-                    let size: usize = cols[2]
-                        .parse::<usize>()
-                        .with_context(|| format!("line {}: invalid size", lineno))?;
-                    let content = hex::decode(cols[3])
-                        .with_context(|| format!("line {}: invalid content", lineno))?;
-                    Some(TraceEntry::Read {
-                        id,
-                        address,
-                        size,
-                        content,
-                    })
+                self.pmem_write
+            }
+            TraceOption::PmemFence => {
+                if self.pmem_fence {
+                    self.enable_all();
                 }
-                "hypercall" => {
-                    if cols.len() != 3 {
-                        bail!("line {}: wrong number of hypercall arguments", lineno);
-                    }
-                    Some(TraceEntry::Hypercall {
-                        id,
-                        action: cols[1].into(),
-                        value: cols[2].into(),
-                    })
+                self.pmem_fence
+            }
+            TraceOption::PmemFlush => {
+                if self.pmem_flush {
+                    self.enable_all();
                 }
-                op => {
-                    bail!("unsupported operation {}", op);
+                self.pmem_flush
+            }
+            TraceOption::NvmeRead => {
+                if self.nvme_read {
+                    self.enable_all();
                 }
-            })
-        })())
-    })
+                self.nvme_read
+            }
+            TraceOption::NvmeWrite => {
+                if self.nvme_write {
+                    self.enable_all();
+                }
+                self.nvme_write
+            }
+            TraceOption::NvmeFlush => {
+                if self.nvme_flush {
+                    self.enable_all();
+                }
+                self.nvme_flush
+            }
+            TraceOption::Hypercall => {
+                if self.hypercall {
+                    self.enable_all();
+                }
+                self.hypercall
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct TcgPluginConfig {
+    pub pmem_start: u64,
+    pub pmem_len: u64,
+    pub pmem_base_image_path: Option<String>,
+    pub trace_what: EnumSet<TraceOption>,
+    pub begin_where: QEMUBeginWhere,
+    pub out_trace_file: String,
+    pub save_pmem_to_file: bool,
+    pub is_json_output: bool,
+}
+
+impl TcgPluginConfig {
+    pub fn to_qemu_plugin_arg_string(&self, plugin_path: &str) -> String {
+        // TODO there is probably a nicer way, but intersperse() is unstable
+        let maybe_trace_what_string = if self.trace_what.is_empty() {
+            None
+        } else {
+            let mut trace_what_string = String::new();
+            for opt in self.trace_what.iter().map(|o| o.to_qemu_str()) {
+                trace_what_string.push_str(opt);
+                trace_what_string.push('/');
+            }
+            trace_what_string.pop(); // remove last separator
+            Some(trace_what_string)
+        };
+
+        let mut s = format!(
+            "{},pmem_start={},pmem_len={}",
+            plugin_path, self.pmem_start, self.pmem_len,
+        );
+        if let Some(path) = &self.pmem_base_image_path {
+            s.push_str(format!(",pmem_base_image_path={}", path).as_str());
+        }
+        if let Some(trace_what_string) = maybe_trace_what_string {
+            if !self.is_json_output {
+                println!("trace_what_string: {}", trace_what_string);
+            }
+            s.push_str(format!(",trace_what={}", trace_what_string).as_str());
+        }
+        s.push_str(format!(",begin_where={}", self.begin_where.to_string()).as_str());
+
+        s.push_str(format!(",out_trace_file={}", self.out_trace_file).as_str());
+        s.push_str(format!(",save_pmem_to_file={}", self.save_pmem_to_file).as_str());
+        s.push_str(format!(",is_json_output={}", self.is_json_output).as_str());
+        s
+    }
 }

@@ -10,7 +10,7 @@ use std::process::Command;
 
 use vinter_common::{
     CrashImage, CrashImageHash, CrashMetadata, CrashPersistenceType, HeuristicState, IncludeNT,
-    SemanticState, SemanticStateHash, Test,
+    SemanticState, SemanticStateHash, config::Test,
 };
 
 fn diff(file1: &Path, file2: &Path) {

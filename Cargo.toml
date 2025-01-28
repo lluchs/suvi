@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
 	"vinter_common",
+	"vinter_plugin",
 	"vinter_trace",
 	"vinter_trace2img",
 	"vinter_report",
@@ -16,13 +17,13 @@ exclude = [
 anyhow = "1.0"
 bitvec = "1.0.1"
 blake3 = { version = "1.4.5", package = "iroh-blake3" }
-colored = "2.1.0"
-clap = { version = "4.5.2", features = ["derive"] }
+colored = "2.2.0"
+clap = { version = "4.5.23", features = ["derive"] }
 itertools = "0.13.0"
-serde_json = "1.0.114"
+serde_json = "1.0.134"
 serde = { version = "1.0", features = ["derive"] }
 serde_yaml = "0.9"
-tempfile = "3.10.1"
+tempfile = "3.14.0"
 
 
 [profile.release]

@@ -3,6 +3,7 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    nixpkgs-2311.url = "github:NixOS/nixpkgs/nixos-23.11";
     globset = {
       url = "github:pdtpartners/globset";
       inputs.nixpkgs-lib.follows = "nixpkgs";
@@ -18,104 +19,85 @@
     };
   };
 
-  outputs = { self, nixpkgs, globset, fenix, panda }:
+  outputs = { self, nixpkgs, nixpkgs-2311, globset, fenix, panda }:
   let
     system = "x86_64-linux";
     overlays = [ fenix.overlays.default ];
     pkgs = import nixpkgs { inherit system overlays; };
-    lib = pkgs.lib;
-    rustToolchain = (pkgs.fenix.combine (with pkgs.fenix; [
-      stable.defaultToolchain
-      stable.rust-src
-      stable.rust-analyzer
-      targets.x86_64-unknown-linux-musl.stable.rust-std
-    ]));
+    pkgs-2311 = import nixpkgs-2311 { inherit system; };
 
-    suviRust = (pkgs.makeRustPlatform {
-      cargo = rustToolchain;
-      rustc = rustToolchain;
-    }).buildRustPackage {
-      name = "suviRust";
-      version = "1.0";
-      src = lib.fileset.toSource {
-        root = ./.;
-        fileset = globset.lib.globs ./. [
-          "Cargo.lock"
-          "**/Cargo.toml"
-          "**/*.rs"
-        ];
-      };
-
-      cargoLock.lockFile = ./Cargo.lock;
-
-      buildInputs = with pkgs; [
-        glib
+    qemu-suvi = (pkgs.callPackage ./nix/qemu.nix {
+      # Disable most features.
+      guestAgentSupport = false;
+      numaSupport = false;
+      seccompSupport = false;
+      alsaSupport = false;
+      pulseSupport = false;
+      sdlSupport = false;
+      jackSupport = false;
+      gtkSupport = false;
+      vncSupport = false;
+      smartcardSupport = false;
+      spiceSupport = false;
+      usbredirSupport = false;
+      libiscsiSupport = false;
+      tpmSupport = false;
+      canokeySupport = false;
+      enableDocs = false;
+      hostCpuTargets = [ "x86_64-softmmu" ];
+    }).overrideAttrs (final: prev: {
+      pname = "qemu-suvi";
+      patches = prev.patches ++ [
+        ./qemu.patch
       ];
-
-      nativeBuildInputs = with pkgs; [
-        pkg-config
+      configureFlags = prev.configureFlags ++ [
+        "--enable-debug"
+        "--enable-plugins"
       ];
+    });
+
+    suvi-rust = pkgs.callPackage ./nix/suvi-rust.nix {
+      inherit globset qemu-suvi;
+    };
+    suvi = pkgs.callPackage ./nix/suvi.nix {
+      inherit globset qemu-suvi suvi-rust;
+      panda = panda.packages.${system}.default;
+      pypanda = panda.packages.${system}.pypanda;
     };
 
-    suvi = pkgs.stdenv.mkDerivation {
-      name = "suvi";
-      version = "1.0";
-      src = lib.fileset.toSource {
-        root = ./.;
-        fileset = globset.lib.globs ./. [
-          "vinter_trace/vinter_trace.py"
-        ];
-      };
-
-      propagatedBuildInputs = with pkgs.python3Packages; [
-        pyyaml
-        panda.packages.${system}.pypanda
-      ];
-
-      buildInputs = with pkgs; [
-        suviRust
-        qemu-utils
-        panda.packages.${system}.default
-      ];
-
-      nativeBuildInputs = with pkgs; [
-        makeWrapper
-      ];
-
-      dontBuild = true;
-
-      installPhase = ''
-        runHook preInstall
-
-        mkdir -p "$out/bin" "$out/lib/panda/x86_64-softmmu/panda/plugins"
-
-        cp "${suviRust}/lib/libvinter_trace.so" "$out/lib/panda/x86_64-softmmu/panda/plugins/panda_vinter_trace.so" 
-
-        cp -t "$out/bin" "${suviRust}"/bin/{vinter_trace2img,vinter_report} vinter_trace/vinter_trace.py
-
-        wrapProgram "$out/bin/vinter_trace.py" \
-          --set PANDA_DIR "$out/lib/panda" \
-          --prefix PATH : "${pkgs.python3Full}/bin:${pkgs.qemu-utils}/bin"
-          
-        wrapProgram "$out/bin/vinter_trace2img" \
-          --set VINTER_TRACE_CMD "$out/bin/vinter_trace.py" \
-          --prefix PATH : "${pkgs.qemu-utils}/bin"
-
-        runHook postInstall
-      '';
+    hypercall = pkgs.callPackage ./vinter_trace/hypercall/default.nix { };
+    fs-dump = pkgs.callPackage ./fs-testing/fs-dump/default.nix {
+      inherit globset;
+    };
+    kernels = {
+      mainline = pkgs.callPackage ./fs-testing/linux/mainline.nix { };
+      nova = pkgs.callPackage ./fs-testing/linux/nova.nix { };
+      pmfs = pkgs-2311.callPackage ./fs-testing/linux/pmfs.nix { };
+      winefs = pkgs.callPackage ./fs-testing/linux/winefs.nix { };
+      zilpmem = pkgs.callPackage ./fs-testing/linux/zilpmem.nix { };
+    };
+    initramfs = pkgs.callPackage ./fs-testing/initramfs/default.nix {
+      inherit hypercall fs-dump;
     };
   in
   {
     packages.${system} = {
       default = suvi;
-      suvi = suvi;
+      inherit suvi qemu-suvi hypercall fs-dump;
+
+      fs-testing = {
+        inherit kernels initramfs;
+        vms = pkgs.callPackage ./fs-testing/vms/default.nix {
+          inherit kernels initramfs;
+        };
+      };
     };
     
     devShells.${system}.default = pkgs.mkShell {
       inputsFrom = with pkgs; [
         linux
         suvi
-        suviRust
+        suvi-rust
       ];
       shellHook = ''
         # Set up a plugin directory for PANDA

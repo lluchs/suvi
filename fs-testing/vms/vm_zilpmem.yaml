@@ -3,9 +3,9 @@ commands:
   # freeze pool so that writes to go only to ZIL.
   # ncommitters=1 to make sure we get away with only one chunk
   # see slog replay test in ZFS
-  trace_cmd_prefix: 'echo 1 > /sys/module/zfs/parameters/zfs_zil_pmem_prb_ncommitters && zpool create -O mountpoint=legacy testpool /dev/pmem1 log dax:/dev/pmem0 && mount -t zfs testpool /mnt && dd if=/dev/zero of=/mnt/sync conv=fsync bs=1 count=1 && zpool freeze testpool'
+  trace_cmd_prefix: 'echo 1 > /proc/sys/kernel/printk && echo 1 > /sys/module/zfs/parameters/zfs_zil_pmem_prb_ncommitters && echo 2 > /sys/module/zfs/parameters/zil_default_kind && zpool create -O mountpoint=legacy testpool /dev/nvme0n1 log dax:/dev/pmem0 && mount -t zfs -o sync=always testpool /mnt'
   # Recovery: Import pool read-write to allow replay, then mount dataset read-only. 
-  recovery_cmd: 'echo 1 > /sys/module/zfs/parameters/zfs_zil_pmem_prb_ncommitters && zpool import testpool && mount -t zfs -oro testpool /mnt && ls -lah /mnt && ( [ ! -f /mnt/myfile ] || cat /mnt/myfile ) && fs-dump --contents /mnt > /dev/null && hypercall success'
+  recovery_cmd: 'echo 1 > /proc/sys/kernel/printk && echo 1 > /sys/module/zfs/parameters/zfs_zil_pmem_prb_ncommitters && zpool import testpool && mount -t zfs -oro testpool /mnt && ls -lah /mnt && fs-dump --contents /mnt > /dev/null'
   # reduce linux console level to prevent garbage in the output
   dump_cmd_prefix: 'echo 1 > /proc/sys/kernel/printk && echo 1 > /sys/module/zfs/parameters/zfs_zil_pmem_prb_ncommitters && zpool import testpool && mount -t zfs -oro testpool /mnt && fs-dump --contents /mnt && umount /mnt && mount -t zfs testpool /mnt'
 vm:
@@ -23,3 +23,5 @@ vm:
   initrd: '../initramfs/initramfs_zilpmem.cpio.gz'
   system_map: '../zil_pmem/linux_build/System.map'
   wine_workaround: false
+  run_on_pmem: true
+  run_on_nvme: true

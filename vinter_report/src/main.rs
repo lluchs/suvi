@@ -36,7 +36,7 @@ enum Commands {
         #[clap(long)]
         count: Option<usize>,
 
-        /// comma seperated list of entries to filter. Options: all,read,write,fence,flush,hypercall
+        /// comma seperated list of entries to filter. Options: all,read,write,fence,clflush,clflushopt,clwb,wbinvd,(flush, to enable all flushes),hypercall
         #[clap(long)]
         filter: Option<String>,
 

@@ -4,13 +4,17 @@ version = "0.1.0"
 edition = "2021"
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["lib", "cdylib"]
 
 [dependencies]
 vinter_common = { path = "../vinter_common" }
 
 anyhow.workspace = true
+libc = "0.2"
 crossbeam-channel = "0.5"
-lazy_static = "1.4"
+lazy_static = "1.5"
 panda-re = "0.47.0"
 iced-x86 = { version = "1.21.0", default-features = false, features = ["std", "decoder"] }
+enumset = "1.1"
+tempfile = "3.14.0"
+const_format = "0.2.34"

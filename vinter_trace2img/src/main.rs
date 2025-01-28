@@ -10,8 +10,7 @@ use itertools::Itertools;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 extern crate alloc;
 use alloc::sync::Arc;
-use vinter_common::trace::TraceEntry;
-use vinter_trace2img::config::{CacheMode, CrashImageGenerator, CrashImageGeneratorOptions};
+use vinter_common::trace::PmemTraceEntry;
 
 use std::sync::mpsc::channel;
 
@@ -22,6 +21,10 @@ use serde::Serialize;
 use vinter_common::{CrashImage, CrashImageHash, CrashPersistenceType, HeuristicState, Mmss};
 
 use memory_image::MemoryImageMmap;
+use vinter_common::{
+    config::{CacheMode, CrashImageGenerator, CrashImageGeneratorOptions},
+    trace::TraceEntry,
+};
 use vinter_trace2img::{
     AccessedMemory, DisplayDirtyCacheLine, GenericCrashImageGenerator, MemoryReplayer,
     PartialRerunConfig, WarningType, X86PersistentMemory,
@@ -98,6 +101,9 @@ enum Commands {
         #[clap(long)]
         /// Only run the semantic state extraction step.
         semantic_state: bool,
+        #[clap(short, long)]
+        /// Use the QEMU tracer instead of PANDA.
+        qemu_tracer: bool,
     },
 }
 
@@ -108,6 +114,7 @@ struct JSONData {
     tech: String,
     fences: usize,
     crash_images: usize,
+    replay_image_missmatches: String,
     semantic_states: usize,
     warnings: HashMap<WarningType, Vec<usize>>,
     failed_recoveries: usize,
@@ -180,42 +187,46 @@ async fn main() -> Result<()> {
             let mut reader = BufReader::new(f);
             for entry in replayer.process_trace(&mut reader) {
                 match entry? {
-                    TraceEntry::Fence { id, .. } if detail_fences.contains(&id) => {
-                        println!("fence id {}", id);
-                        // Try to read heuristic result to show in output below.
-                        let accessed = if let Some(file) = fence_to_heuristic_image
-                            .as_ref()
-                            .and_then(|map| map.get(&id))
-                            .and_then(|hash| {
-                                File::open(dir.join(format!("recovery_traces/{}.bin", hash))).ok()
-                            }) {
-                            let (success, accessed) =
-                                AccessedMemory::from_trace(BufReader::new(file))?;
-                            if !success {
-                                println!("  {}", "recovery tracing failey".yellow());
+                    TraceEntry::Pmem { id, event } => match event {
+                        PmemTraceEntry::Fence { .. } if detail_fences.contains(&id) => {
+                            println!("fence id {}", id);
+                            // Try to read heuristic result to show in output below.
+                            let accessed = if let Some(file) = fence_to_heuristic_image
+                                .as_ref()
+                                .and_then(|map| map.get(&id))
+                                .and_then(|hash| {
+                                    File::open(dir.join(format!("recovery_traces/{}.bin", hash)))
+                                        .ok()
+                                }) {
+                                let (success, accessed) =
+                                    AccessedMemory::from_trace(BufReader::new(file))?;
+                                if !success {
+                                    println!("  {}", "recovery tracing failey".yellow());
+                                }
+                                accessed
+                            } else {
+                                AccessedMemory::new()
+                            };
+                            let mem = mem.borrow();
+                            for (line_number, line) in mem.dirty_lines.iter() {
+                                println!("  line {}", line_number);
+                                println!(
+                                    "{}",
+                                    pad_lines(
+                                        &format!(
+                                            "{}",
+                                            DisplayDirtyCacheLine {
+                                                line,
+                                                accessed: accessed.lines.get(&line_number).copied()
+                                            }
+                                        ),
+                                        4
+                                    )
+                                );
                             }
-                            accessed
-                        } else {
-                            AccessedMemory::new()
-                        };
-                        let mem = mem.borrow();
-                        for (line_number, line) in mem.dirty_lines.iter() {
-                            println!("  line {}", line_number);
-                            println!(
-                                "{}",
-                                pad_lines(
-                                    &format!(
-                                        "{}",
-                                        DisplayDirtyCacheLine {
-                                            line,
-                                            accessed: accessed.lines.get(&line_number).copied()
-                                        }
-                                    ),
-                                    4
-                                )
-                            );
                         }
-                    }
+                        _ => {}
+                    },
                     _ => {}
                 }
             }
@@ -245,6 +256,7 @@ async fn main() -> Result<()> {
             trace,
             crash_image,
             semantic_state,
+            qemu_tracer,
         } => {
             // if no flag is set, we run the full analysis. Enable all steps.
             let rerun_config = if !trace && !crash_image && !semantic_state {
@@ -343,6 +355,7 @@ async fn main() -> Result<()> {
                         generator_options,
                         rerun_config,
                         tech_config,
+                        qemu_tracer,
                     )
                     .await;
                     txc.send(result).expect("send failed!");
@@ -372,6 +385,7 @@ async fn run_test_combined(
     generator_options: CrashImageGeneratorOptions,
     rerun_config: PartialRerunConfig,
     tech_config: String,
+    qemu_tracer: bool,
 ) -> Result<GenericCrashImageGenerator> {
     let vm = vm_config.file_stem().unwrap().to_str().unwrap().to_string();
     let result = run_test1(
@@ -384,6 +398,7 @@ async fn run_test_combined(
         additional_warnings,
         generator_options,
         rerun_config,
+        qemu_tracer,
     );
     drop(permit);
     run_test2(
@@ -409,7 +424,8 @@ fn run_test1(
     additional_warnings: bool,
     generator_options: CrashImageGeneratorOptions,
     rerun_config: PartialRerunConfig,
-) -> Result<(GenericCrashImageGenerator, PathBuf, usize)> {
+    qemu_tracer: bool,
+) -> Result<(GenericCrashImageGenerator, PathBuf, usize, String)> {
     let mut fences_log_text = "fences";
     if matches!(
         generator_options.algorithm,
@@ -428,6 +444,7 @@ fn run_test1(
         kernel_stacktrace,
         additional_warnings,
         rerun_config,
+        qemu_tracer,
     )?;
 
     if rerun_config.trace {
@@ -442,12 +459,13 @@ fn run_test1(
     }
 
     let mut fences_with_writes = 0;
+    let mut replay_image_missmatches = String::new();
 
     if rerun_config.crash_image {
         if !json {
             println!("Replaying trace...");
         }
-        fences_with_writes = gen.replay().context("replay failed")?;
+        (fences_with_writes, replay_image_missmatches) = gen.replay().context("replay failed")?;
 
         if !json {
             println!(
@@ -463,11 +481,16 @@ fn run_test1(
         }
     }
 
-    Ok((gen, test_config, fences_with_writes))
+    Ok((
+        gen,
+        test_config,
+        fences_with_writes,
+        replay_image_missmatches,
+    ))
 }
 
 async fn run_test2(
-    t1_result: Result<(GenericCrashImageGenerator, PathBuf, usize)>,
+    t1_result: Result<(GenericCrashImageGenerator, PathBuf, usize, String)>,
     rerun_config: PartialRerunConfig,
     json: bool,
     verbose: bool,
@@ -476,7 +499,7 @@ async fn run_test2(
     pool: &ThreadPool,
     poolguard: &Arc<Semaphore>,
 ) -> Result<GenericCrashImageGenerator> {
-    let (mut gen, test, fences_with_writes) = t1_result?;
+    let (mut gen, test, fences_with_writes, replay_image_missmatches) = t1_result?;
 
     if rerun_config.semantic_state {
         if !json {
@@ -495,6 +518,7 @@ async fn run_test2(
         tech: tech_config,
         fences: fences_with_writes,
         crash_images: gen.crash_images.len(),
+        replay_image_missmatches,
         semantic_states: gen.semantic_states.len(),
         warnings: gen.warnings.clone(),
         failed_recoveries: gen.get_failed_recovery_count(),
@@ -544,15 +568,35 @@ async fn run_test2(
             println!("Durations:");
             println!(
                 "Trace: {}",
-                gen.get_timing_start_crash_image_generation()
+                if rerun_config.trace {
+                    if !rerun_config.crash_image {
+                        if !rerun_config.semantic_state {
+                            now
+                        } else {
+                            gen.get_timing_start_semantic_state_generation()
+                        }
+                    } else {
+                        gen.get_timing_start_crash_image_generation()
+                    }
                     .duration_since(gen.get_timing_trace())
-                    .mmss(),
+                    .mmss()
+                } else {
+                    "00:00".to_string()
+                },
             );
             println!(
                 "Crash Image Generation: {}",
-                gen.get_timing_start_semantic_state_generation()
+                if rerun_config.crash_image {
+                    if !rerun_config.semantic_state {
+                        now
+                    } else {
+                        gen.get_timing_start_semantic_state_generation()
+                    }
                     .duration_since(gen.get_timing_start_crash_image_generation())
-                    .mmss(),
+                    .mmss()
+                } else {
+                    "00:00".to_string()
+                },
             );
             println!(
                 "Semantic State Extraction: {}",
@@ -563,9 +607,7 @@ async fn run_test2(
         }
         println!(
             "Total Duration: {}",
-            gen.get_timing_end_semantic_state_generation()
-                .duration_since(gen.get_timing_trace())
-                .mmss()
+            now.duration_since(gen.get_timing_trace()).mmss()
         );
     } else {
         let serialized_json = serde_json::to_string(&json_data).unwrap();
