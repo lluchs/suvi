@@ -5,8 +5,27 @@ default:
 
 stages:
   - build
+  - test
 
 build-job:
   stage: build
   script:
     - "nix build -L ."
+
+test-panda:
+  stage: test
+  before_script: &test_setup
+    - "nix profile install nixpkgs#jq nixpkgs#bash nixpkgs#findutils"
+    - "export vmsdir=$(nix build --print-out-paths .#fs-testing.vms)"
+    - "export bin=$(nix build --print-out-paths .)/bin"
+  script:
+    - "fs-testing/tests/run-parallel-all.sh -P 16 --vm vm_nova --vm vm_nova-protection -j"
+    - "jq . results/run_rust_parallel_all/rust_parallel_results.json"
+
+
+test-qemu:
+  stage: test
+  before_script: *test_setup
+  script:
+    - "fs-testing/tests/run-parallel-all.sh -P 16 --vm vm_nova --vm vm_nova-protection -j -q"
+    - "jq . results/run_rust_parallel_all/rust_parallel_results.json"
