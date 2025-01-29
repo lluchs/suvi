@@ -7,7 +7,7 @@ INITRAMFS_DEPS := \
 	$(HYPERCALL) \
 	$(FS_DUMP)
 
-export HYPERCALL FS-DUMP
+export HYPERCALL FS_DUMP
 
 default: initramfs.cpio.gz initramfs_pmfs.cpio.gz initramfs_winefs.cpio.gz
 .PHONY: default
