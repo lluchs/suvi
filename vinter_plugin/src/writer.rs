@@ -1,6 +1,7 @@
 use crossbeam_channel::{select, Receiver};
+use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::collections::VecDeque;
-use std::io::Write;
 
 use vinter_common::trace::{NvmeTraceEntry, PmemTraceEntry, TraceEntry, TraceWriter};
 
@@ -52,6 +53,7 @@ struct TraceQueue<W: Write> {
     queue: VecDeque<TraceEntry>,
     consolidate: VecDeque<NvmeConsolidateInfo>, // entries are ordered by id
     trace_out: TraceWriter<W>,
+    pipe_writer: BufWriter<File>,
 }
 
 fn write_entry<W: Write>(entry: TraceEntry, dst: &mut W) {
@@ -61,7 +63,6 @@ fn write_entry<W: Write>(entry: TraceEntry, dst: &mut W) {
         entry
             .encode_into_std_write(dst)
             .expect("failed encoding trace entry");
-        dst.flush().unwrap();
     }
 }
 
@@ -92,11 +93,15 @@ impl<W: Write> TraceQueue<W> {
     fn insert(&mut self, msg: TraceMessage) {
         match msg {
             TraceMessage::Hypercall { action, value } => {
+                let uppercase_action = action.to_uppercase();
                 self.insert_complete(TraceEntry::Hypercall {
                     id: self.tail_id,
                     value,
                     action,
                 });
+                let text = format!("HYPERCALL {}\n", uppercase_action);
+                self.pipe_writer.write_fmt(format_args!("{}", text)).unwrap();
+                self.pipe_writer.flush().unwrap();
             }
             TraceMessage::Pmem(event) => {
                 self.insert_complete(TraceEntry::Pmem {
@@ -205,12 +210,14 @@ pub fn writer_main<W: Write>(
     trace_recv: Receiver<TraceMessage>,
     done_recv: Receiver<()>,
     trace_out: TraceWriter<W>,
+    pipe_writer: BufWriter<File>,
 ) {
     let mut q = TraceQueue {
         tail_id: 0,
         queue: VecDeque::new(),
         consolidate: VecDeque::new(),
         trace_out,
+        pipe_writer,
     };
     loop {
         select! {

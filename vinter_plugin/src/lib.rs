@@ -1,9 +1,10 @@
 use core::ffi;
+use std::io::BufWriter;
 use crossbeam_channel::Sender;
 use enumset::EnumSet;
 use iced_x86::{Decoder, DecoderOptions, Mnemonic};
 use lazy_static::lazy_static;
-use std::fs::File;
+use std::fs::{OpenOptions, File};
 use std::mem;
 use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -488,6 +489,7 @@ pub extern "C" fn qemu_plugin_install(
         out_trace_file: String::new(),
         save_pmem_to_file: false,
         is_json_output: false,
+        trace_pipe: String::new(),
     };
     let mut is_json_output = false;
 
@@ -528,6 +530,9 @@ pub extern "C" fn qemu_plugin_install(
                 conf.is_json_output = value.parse().unwrap();
                 is_json_output = conf.is_json_output;
             }
+            "trace_pipe" => {
+                conf.trace_pipe = value.to_string();
+            }
             _ => panic!("unknown argument: {}", key),
         }
     }
@@ -549,6 +554,13 @@ pub extern "C" fn qemu_plugin_install(
     let trace_out = new_trace_writer_bin(
         File::create(&conf.out_trace_file).expect("could not open out_trace_file"),
     );
+
+    let pipe_in = OpenOptions::new()
+        .write(true)
+        .append(true)
+        .open(&format!("{}.in", conf.trace_pipe)).unwrap();
+    let pipe_writer = BufWriter::new(pipe_in);
+
     unsafe { CONFIG.set(conf).expect("could not set config") };
 
     // create writer thread
@@ -558,7 +570,7 @@ pub extern "C" fn qemu_plugin_install(
         println!("vinter_plugin: start writer thread");
     }
     let handle = std::thread::spawn(move || {
-        writer_main(trace_recv, done_recv, trace_out);
+        writer_main(trace_recv, done_recv, trace_out, pipe_writer);
     });
     *WRITER_THREAD.lock().unwrap() = Some(WriterThread {
         trace_send,

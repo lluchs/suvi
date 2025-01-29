@@ -130,19 +130,6 @@ int main(int argc, char **argv)
 
 	if (ret == CPUID_QEMU_TRACER_RETURN)
 	{
-		char *toUppercaseArg = argv[1];
-		if (isStatusCall(argv[1]))
-		{
-			do
-			{
-				if (*toUppercaseArg >= 'a' && *toUppercaseArg <= 'z')
-				{
-					*toUppercaseArg -= 32; // uppercase
-				}
-				toUppercaseArg++;
-			} while (*toUppercaseArg);
-			printf("\nHYPERCALL %s\n", argv[1]);
-		}
 		return 0;
 	}
 

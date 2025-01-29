@@ -122,6 +122,7 @@ impl TraceVM {
             out_trace_file: trace_config.trace_path(),
             save_pmem_to_file: true,
             is_json_output,
+            trace_pipe: trace_config.pipe_path(),
         };
         command.args([
             "-plugin",
