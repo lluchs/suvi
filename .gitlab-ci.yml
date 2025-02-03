@@ -6,6 +6,7 @@ default:
 stages:
   - build
   - test
+  - compare
 
 build-job:
   stage: build
@@ -20,7 +21,11 @@ test-panda:
     - "export bin=$(nix build --print-out-paths .)/bin"
   script:
     - "fs-testing/tests/run-parallel-all.sh -P 16 --vm vm_nova --vm vm_nova-protection -j"
-    - "jq . results/run_rust_parallel_all/rust_parallel_results.json"
+    - "cp results/run_rust_parallel_all/rust_parallel_results.json panda.json"
+    - "jq . panda.json"
+  artifacts:
+    paths:
+      - panda.json
 
 
 test-qemu:
@@ -28,4 +33,15 @@ test-qemu:
   before_script: *test_setup
   script:
     - "fs-testing/tests/run-parallel-all.sh -P 16 --vm vm_nova --vm vm_nova-protection -j -q"
-    - "jq . results/run_rust_parallel_all/rust_parallel_results.json"
+    - "cp results/run_rust_parallel_all/rust_parallel_results.json qemu.json"
+    - "jq . qemu.json"
+  artifacts:
+    paths:
+      - qemu.json
+
+compare-job:
+  stage: compare
+  before_script:
+    - "nix profile install nixpkgs#jq nixpkgs#bash nixpkgs#diffutils nixpkgs#util-linux"
+  script:
+    - "fs-testing/tests/compare-results-json.sh panda.json qemu.json"
