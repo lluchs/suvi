@@ -177,6 +177,8 @@ impl TraceAnalyzer {
         lines: Vec<usize>,
         skip: Option<usize>,
         count: Option<usize>,
+        show_pmem_entries: bool,
+        show_nvme_entries: bool,
     ) -> Result<()> {
         let trace_filter = if let Some(filter) = filter {
             let mut tf = TraceFilter::new(false);
@@ -277,133 +279,175 @@ impl TraceAnalyzer {
                         );
                     }
                 }
-                TraceEntry::Pmem { id, event } => match event.clone() {
-                    PmemTraceEntry::Write {
-                        address,
-                        metadata,
-                        size,
-                        content,
-                        non_temporal,
-                        ..
-                    } => {
-                        let usizeaddress = address.try_into().unwrap();
-                        if trace_filter.write && filter_lines(usizeaddress) {
-                            print_trace_line(
-                                id,
-                                if non_temporal { "NT-Write" } else { "Write " },
-                                Some(usizeaddress),
-                                Some(&format!("size {}", size)),
-                            );
-                            print_content(&content);
+                TraceEntry::Pmem { id, event } => {
+                    if show_pmem_entries {
+                        match event.clone() {
+                            PmemTraceEntry::Write {
+                                address,
+                                metadata,
+                                size,
+                                content,
+                                non_temporal,
+                                ..
+                            } => {
+                                let usizeaddress = address.try_into().unwrap();
+                                if trace_filter.write && filter_lines(usizeaddress) {
+                                    print_trace_line(
+                                        id,
+                                        if non_temporal { "NT-Write" } else { "Write " },
+                                        Some(usizeaddress),
+                                        Some(&format!("size {}", size)),
+                                    );
+                                    print_content(&content);
 
-                            let mut stacktrace = String::new();
-                            get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
-                            print!("{}", stacktrace);
+                                    let mut stacktrace = String::new();
+                                    get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
+                                    print!("{}", stacktrace);
 
-                            have_fenced_instr = true;
+                                    have_fenced_instr = true;
+                                }
+                            }
+                            PmemTraceEntry::Fence {
+                                mnemonic, metadata, ..
+                            } => {
+                                if trace_filter.fence && (!filtering_lines || have_fenced_instr) {
+                                    print_trace_line(id, "Fence", None, Some(&mnemonic));
+
+                                    let mut stacktrace = String::new();
+                                    get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
+                                    print!("{}", stacktrace);
+
+                                    have_fenced_instr = false;
+                                }
+                            }
+                            PmemTraceEntry::Clflush {
+                                mnemonic,
+                                address,
+                                metadata,
+                            } => {
+                                let usizeaddress = address.try_into().unwrap();
+                                if trace_filter.clflush && filter_lines(usizeaddress) {
+                                    print_trace_line(
+                                        id,
+                                        "Flush (Clflush)",
+                                        Some(usizeaddress),
+                                        Some(&mnemonic),
+                                    );
+
+                                    let mut stacktrace = String::new();
+                                    get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
+                                    print!("{}", stacktrace);
+
+                                    have_fenced_instr = true;
+                                }
+                            }
+                            PmemTraceEntry::Clflushopt {
+                                mnemonic,
+                                address,
+                                metadata,
+                            } => {
+                                let usizeaddress = address.try_into().unwrap();
+                                if trace_filter.clflushopt && filter_lines(usizeaddress) {
+                                    print_trace_line(
+                                        id,
+                                        "Flush (Clflushopt)",
+                                        Some(usizeaddress),
+                                        Some(&mnemonic),
+                                    );
+
+                                    let mut stacktrace = String::new();
+                                    get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
+                                    print!("{}", stacktrace);
+
+                                    have_fenced_instr = true;
+                                }
+                            }
+                            PmemTraceEntry::Clwb {
+                                mnemonic,
+                                address,
+                                metadata,
+                            } => {
+                                let usizeaddress = address.try_into().unwrap();
+                                if trace_filter.clwb && filter_lines(usizeaddress) {
+                                    print_trace_line(
+                                        id,
+                                        "Flush (Clwb)",
+                                        Some(usizeaddress),
+                                        Some(&mnemonic),
+                                    );
+
+                                    let mut stacktrace = String::new();
+                                    get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
+                                    print!("{}", stacktrace);
+
+                                    have_fenced_instr = true;
+                                }
+                            }
+                            PmemTraceEntry::Wbinvd => {
+                                if trace_filter.wbinvd {
+                                    print_trace_line(id, "Flush (Wbinvd)", None, None);
+                                }
+                            }
+                            PmemTraceEntry::Read {
+                                address,
+                                size,
+                                content,
+                                ..
+                            } => {
+                                let usizeaddress = address.try_into().unwrap();
+                                if trace_filter.read && filter_lines(usizeaddress) {
+                                    print_trace_line(
+                                        id,
+                                        "Read",
+                                        Some(usizeaddress),
+                                        Some(&format!("size {}", size)),
+                                    );
+                                    print_content(&content);
+                                }
+                            }
                         }
                     }
-                    PmemTraceEntry::Fence {
-                        mnemonic, metadata, ..
-                    } => {
-                        if trace_filter.fence && (!filtering_lines || have_fenced_instr) {
-                            print_trace_line(id, "Fence", None, Some(&mnemonic));
-
-                            let mut stacktrace = String::new();
-                            get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
-                            print!("{}", stacktrace);
-
-                            have_fenced_instr = false;
+                }
+                TraceEntry::Nvme { event, id } => {
+                    if show_nvme_entries {
+                        match event.clone() {
+                            trace::NvmeTraceEntry::Read { offset, length } => {
+                                let usizeaddress = offset.try_into().unwrap();
+                                if trace_filter.read {
+                                    print_trace_line(
+                                        id,
+                                        "NvmeRead",
+                                        Some(usizeaddress),
+                                        Some(&format!("size {}", length)),
+                                    );
+                                }
+                            }
+                            trace::NvmeTraceEntry::Write {
+                                offset,
+                                length,
+                                data,
+                            } => {
+                                let usizeaddress = offset.try_into().unwrap();
+                                if trace_filter.write {
+                                    print_trace_line(
+                                        id,
+                                        "NvmeWrite",
+                                        Some(usizeaddress),
+                                        Some(&format!("size {}", length)),
+                                    );
+                                    print_content(&data);
+                                }
+                            }
+                            trace::NvmeTraceEntry::Flush => {
+                                if trace_filter.clflush
+                                    || trace_filter.clflushopt
+                                    || trace_filter.clwb
+                                {
+                                    print_trace_line(id, "NvmeFlush", None, None);
+                                }
+                            }
                         }
                     }
-                    PmemTraceEntry::Clflush {
-                        mnemonic,
-                        address,
-                        metadata,
-                    } => {
-                        let usizeaddress = address.try_into().unwrap();
-                        if trace_filter.clflush && filter_lines(usizeaddress) {
-                            print_trace_line(
-                                id,
-                                "Flush (Clflush)",
-                                Some(usizeaddress),
-                                Some(&mnemonic),
-                            );
-
-                            let mut stacktrace = String::new();
-                            get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
-                            print!("{}", stacktrace);
-
-                            have_fenced_instr = true;
-                        }
-                    }
-                    PmemTraceEntry::Clflushopt {
-                        mnemonic,
-                        address,
-                        metadata,
-                    } => {
-                        let usizeaddress = address.try_into().unwrap();
-                        if trace_filter.clflushopt && filter_lines(usizeaddress) {
-                            print_trace_line(
-                                id,
-                                "Flush (Clflushopt)",
-                                Some(usizeaddress),
-                                Some(&mnemonic),
-                            );
-
-                            let mut stacktrace = String::new();
-                            get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
-                            print!("{}", stacktrace);
-
-                            have_fenced_instr = true;
-                        }
-                    }
-                    PmemTraceEntry::Clwb {
-                        mnemonic,
-                        address,
-                        metadata,
-                    } => {
-                        let usizeaddress = address.try_into().unwrap();
-                        if trace_filter.clwb && filter_lines(usizeaddress) {
-                            print_trace_line(
-                                id,
-                                "Flush (Clwb)",
-                                Some(usizeaddress),
-                                Some(&mnemonic),
-                            );
-
-                            let mut stacktrace = String::new();
-                            get_kernel_stacktrace!(metadata; a2l; stacktrace; 11);
-                            print!("{}", stacktrace);
-
-                            have_fenced_instr = true;
-                        }
-                    }
-                    PmemTraceEntry::Wbinvd => {
-                        if trace_filter.wbinvd {
-                            print_trace_line(id, "Flush (Wbinvd)", None, None);
-                        }
-                    }
-                    PmemTraceEntry::Read {
-                        address,
-                        size,
-                        content,
-                        ..
-                    } => {
-                        let usizeaddress = address.try_into().unwrap();
-                        if trace_filter.read && filter_lines(usizeaddress) {
-                            print_trace_line(
-                                id,
-                                "Read",
-                                Some(usizeaddress),
-                                Some(&format!("size {}", size)),
-                            );
-                            print_content(&content);
-                        }
-                    }
-                },
-                TraceEntry::Nvme { event, .. } => {
-                    bail!("NVMe event not implemented: {:?}", event);
                 }
             }
         }

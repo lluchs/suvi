@@ -43,6 +43,12 @@ enum Commands {
         /// filter entries that access these lines
         #[clap(long)]
         lines: Vec<usize>,
+        /// Print PMEM entries
+        #[clap(short,long)]
+        pmem: bool,
+        /// Print NVME entries
+        #[clap(short,long)]
+        nvme: bool,
     },
 
     // Analyze a given Trace file
@@ -105,9 +111,15 @@ fn main() -> Result<()> {
             count,
             filter,
             lines,
+            mut pmem,
+            mut nvme,
         } => {
+            if !pmem && !nvme {
+                pmem = true;
+                nvme = true;
+            }
             let ta = TraceAnalyzer::new();
-            ta.read_trace(trace, vmlinux, filter, lines, skip, count)?;
+            ta.read_trace(trace, vmlinux, filter, lines, skip, count, pmem, nvme)?;
         }
 
         Commands::AnalyzeTrace {
