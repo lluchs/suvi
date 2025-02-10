@@ -2,6 +2,8 @@
   stdenv,
   fetchurl,
   cpio,
+  which,
+  e2fsprogs,
 
   hypercall,
   fs-dump,
@@ -30,6 +32,8 @@ stdenv.mkDerivation {
 
   nativeBuildInputs = [
     cpio
+    which
+    e2fsprogs
   ];
 
   postPatch = ''
