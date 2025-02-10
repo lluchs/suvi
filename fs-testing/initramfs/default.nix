@@ -4,6 +4,7 @@
   cpio,
   which,
   e2fsprogs,
+  xfsprogs,
 
   hypercall,
   fs-dump,
@@ -34,6 +35,7 @@ stdenv.mkDerivation {
     cpio
     which
     e2fsprogs
+    xfsprogs
   ];
 
   postPatch = ''

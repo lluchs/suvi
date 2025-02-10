@@ -12,5 +12,5 @@ cp "$binary" "$initramfs/bin/"
 # Copy libraries from host system.
 ldd "$binary" | \
   awk '/ => \// { print $3; next } /ld-linux/ { print $1 }' | \
-  xargs cp -t "$initramfs/lib"
+  xargs cp -n -t "$initramfs/lib"
     
