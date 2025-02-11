@@ -263,6 +263,11 @@ impl GenericCrashImageGenerator {
             let f = File::open(&test_config_path).context("could not open test config file")?;
             serde_yaml::from_reader(f).context("could not parse test config file")?
         };
+
+        if !qemu_tracer && vm_config.vm.run_on_nvme {
+            bail!("The Panda tracer does not support NVMe tracing. Use -q to enable QEMU tracing.");
+        }
+
         // Build full output path: <output_dir>/vm_foo/test_bar/
         let vm_name = vm_config_path
             .file_stem()
