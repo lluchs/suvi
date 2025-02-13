@@ -129,7 +129,6 @@ impl AccessedMemory {
         result
     }
 }
-
 trait Store {
     /// Start address of this store.
     fn address_start(&self) -> usize;

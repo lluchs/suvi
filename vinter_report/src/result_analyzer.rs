@@ -1,6 +1,7 @@
 use anyhow::{bail, Context, Result};
 use colored::Colorize;
 use itertools::Itertools;
+use vinter_common::{ComboCrashImage, ComboCrashImageHash};
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use vinter_common::{
-    config::Test, CrashImage, CrashImageHash, CrashMetadata, CrashPersistenceType, IncludeNT,
+    config::Test, CrashMetadata, CrashPersistenceType, IncludeNT,
     SemanticState, SemanticStateHash,
 };
 
@@ -55,7 +56,7 @@ struct CheckpointFence {
 }
 
 /// Get the earliest crash by fence id leading to this crash image.
-fn earliest_crash(crash_image: &CrashImage) -> &CrashMetadata {
+fn earliest_crash(crash_image: &ComboCrashImage) -> &CrashMetadata {
     // unwrap: Every crash image always has at least one crash image
     crash_image
         .originating_crashes
@@ -64,15 +65,15 @@ fn earliest_crash(crash_image: &CrashImage) -> &CrashMetadata {
         .unwrap()
 }
 
-fn order_crash_images(a: &CrashImage, b: &CrashImage) -> Ordering {
+fn order_crash_images(a: &ComboCrashImage, b: &ComboCrashImage) -> Ordering {
     earliest_crash(a).cmp(earliest_crash(b))
 }
 
 /// Get the earliest crash image leading to this semantic state.
 fn earliest_crash_image<'a>(
-    crash_images: &'a HashMap<CrashImageHash, CrashImage>,
+    crash_images: &'a HashMap<ComboCrashImageHash, ComboCrashImage>,
     state: &SemanticState,
-) -> &'a CrashImage {
+) -> &'a ComboCrashImage {
     // unwrap: Every semantic state always has at least one crash image
     state
         .originating_images
@@ -86,7 +87,7 @@ fn earliest_crash_image<'a>(
 }
 
 fn order_semantic_states<'a>(
-    crash_images: &'a HashMap<CrashImageHash, CrashImage>,
+    crash_images: &'a HashMap<ComboCrashImageHash, ComboCrashImage>,
 ) -> impl Fn(&SemanticState, &SemanticState) -> Ordering + 'a {
     |a, b| {
         order_crash_images(
@@ -100,7 +101,7 @@ pub struct ResultAnalyzer {
     results_path: PathBuf,
     test_name: String,
     test: Test,
-    crash_images: HashMap<CrashImageHash, CrashImage>,
+    crash_images: HashMap<ComboCrashImageHash, ComboCrashImage>,
     semantic_states: HashMap<SemanticStateHash, SemanticState>,
     sorted_states: Vec<SemanticState>,
     state_rename: HashMap<SemanticStateHash, String>,
@@ -130,7 +131,7 @@ impl ResultAnalyzer {
 
         let crash_images_file =
             File::open(crash_images_path).expect("Unable to read crash_images index file");
-        let crash_images: HashMap<CrashImageHash, CrashImage> =
+        let crash_images: HashMap<ComboCrashImageHash, ComboCrashImage> =
             serde_yaml::from_reader(&crash_images_file)
                 .expect("Unable to parse crash_images/index.yaml");
 

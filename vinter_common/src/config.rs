@@ -2,7 +2,6 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fmt::Display};
 
-
 /// Format of the VM definition.
 #[derive(Debug, PartialEq, Deserialize, Clone)]
 pub struct VM {
@@ -25,7 +24,6 @@ pub struct VM {
     pub run_on_nvme: bool,
     pub kernel: String,
     pub initrd: String,
-
 }
 
 /// Format of the VM configuration file.

@@ -18,7 +18,9 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 
-use vinter_common::{CrashImage, CrashImageHash, CrashPersistenceType, HeuristicState, Mmss};
+use vinter_common::{
+    ComboCrashImage, ComboCrashImageHash, CrashPersistenceType, HeuristicState, Mmss,
+};
 
 use memory_image::MemoryImageMmap;
 use vinter_common::{
@@ -150,9 +152,9 @@ async fn main() -> Result<()> {
             let detail_fences: HashSet<usize> = detail_fences.into_iter().collect();
             let dir = trace.parent().unwrap();
             // Find heuristic images to mark read lines in the output later.
-            let fence_to_heuristic_image: Option<HashMap<usize, CrashImageHash>> =
+            let fence_to_heuristic_image: Option<HashMap<usize, ComboCrashImageHash>> =
                 if let Ok(crash_images_file) = File::open(dir.join("crash_images/index.yaml")) {
-                    let crash_images: HashMap<CrashImageHash, CrashImage> =
+                    let crash_images: HashMap<ComboCrashImageHash, ComboCrashImage> =
                         serde_yaml::from_reader(&crash_images_file)
                             .context("Unable to parse crash_images/index.yaml")?;
                     Some(
@@ -160,7 +162,10 @@ async fn main() -> Result<()> {
                             .into_values()
                             .filter(|crash_image| {
                                 matches!(
-                                    crash_image.heuristic,
+                                    crash_image
+                                        .get_pmem_heuristic()
+                                        .context("Crash Image Combo has no PMEM image")
+                                        .unwrap(),
                                     HeuristicState::HeuristicApplied { .. }
                                 )
                             })

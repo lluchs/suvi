@@ -680,6 +680,10 @@ impl WorkDir {
         format!("{}/nvme_base.raw", self.dir)
     }
 
+    pub fn panda_final_img_path(&self) -> String {
+        format!("{}/panda_final.img", self.dir)
+    }
+
     pub fn log_path(&self) -> String {
         format!("{}/log", self.dir)
     }

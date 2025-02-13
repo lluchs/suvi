@@ -1,6 +1,6 @@
 use std::{cmp::Ordering, collections::BTreeMap};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::trace::TraceEntry;
 
@@ -185,18 +185,18 @@ mod hash_format {
 pub struct SemanticState {
     pub hash: SemanticStateHash,
     pub successful: bool,
-    pub originating_images: Vec<CrashImageHash>,
+    pub originating_images: Vec<ComboCrashImageHash>,
 }
 
 /// Did we use a crash image for a heuristic?
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum HeuristicState {
     /// No, the crash image was not considered (only fully-persisted crash images are used for the heuristic).
     NotConsidered,
     /// Yes, we applied the heuristic and traced the post-recovery code.
     HeuristicApplied {
         /// Images resulting from subsets of this image.
-        heuristic_images: Vec<CrashImageHash>,
+        heuristic_images: Vec<ComboCrashImageHash>,
         /// Fences where subsets were generated.
         fences: Vec<usize>,
         /// How many lines were read in this image?
@@ -211,7 +211,6 @@ pub enum HeuristicState {
 pub struct CrashImage {
     pub hash: CrashImageHash,
     pub heuristic: HeuristicState,
-    pub originating_crashes: Vec<CrashMetadata>,
 }
 
 impl CrashImage {
@@ -219,7 +218,166 @@ impl CrashImage {
         CrashImage {
             hash,
             heuristic: HeuristicState::NotConsidered,
+        }
+    }
+}
+
+mod combo_hash_format {
+    use serde::{self, Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(hash: String, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(&hash)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<String, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let s = String::deserialize(deserializer)?;
+        Ok(s)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+pub struct ComboCrashImageHash {
+    pub pmem: Option<CrashImageHash>,
+    pub nvme: Option<CrashImageHash>,
+}
+
+impl ComboCrashImageHash {
+    pub fn new(pmem: Option<CrashImageHash>, nvme: Option<CrashImageHash>) -> ComboCrashImageHash {
+        ComboCrashImageHash { pmem, nvme }
+    }
+
+    pub fn from_hash(hash: String) -> Result<ComboCrashImageHash, anyhow::Error> {
+        let hashes: Vec<&str> = hash.split("|").collect();
+        let pmem = match hashes[0] {
+            "-" => None,
+            hash => Some(CrashImageHash::new(blake3::Hash::from_hex(hash).unwrap())),
+        };
+        let nvme = match hashes[1] {
+            "-" => None,
+            hash => Some(CrashImageHash::new(blake3::Hash::from_hex(hash).unwrap())),
+        };
+        Ok(ComboCrashImageHash::new(pmem, nvme))
+    }
+
+    pub fn get_combo_hash_string(&self) -> String {
+        format!(
+            "{}|{}",
+            match &self.pmem {
+                Some(hash) => hash.get_hash().to_hex().to_string(),
+                None => "-".to_string(),
+            },
+            match &self.nvme {
+                Some(hash) => hash.get_hash().to_hex().to_string(),
+                None => "-".to_string(),
+            }
+        )
+    }
+
+    pub fn get_pmem_hash(&self) -> Option<CrashImageHash> {
+        self.pmem
+    }
+
+    pub fn get_nvme_hash(&self) -> Option<CrashImageHash> {
+        self.nvme
+    }
+}
+
+impl Serialize for ComboCrashImageHash {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        combo_hash_format::serialize((*self.get_combo_hash_string()).to_string(), serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ComboCrashImageHash {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let hash = combo_hash_format::deserialize(deserializer)?;
+        Ok(ComboCrashImageHash::from_hash(hash).unwrap())
+    }
+}
+
+impl Ord for ComboCrashImageHash {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.get_combo_hash_string()
+            .cmp(&other.get_combo_hash_string())
+    }
+}
+
+impl PartialOrd for ComboCrashImageHash {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(
+            self.get_combo_hash_string()
+                .cmp(&other.get_combo_hash_string()),
+        )
+    }
+}
+
+impl std::fmt::Display for ComboCrashImageHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> Result<(), std::fmt::Error> {
+        write!(f, "{}", self.get_combo_hash_string())
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ComboCrashImage {
+    pub hash: ComboCrashImageHash,
+    pub pmem: Option<CrashImage>,
+    pub nvme: Option<CrashImage>,
+    pub originating_crashes: Vec<CrashMetadata>,
+}
+
+impl ComboCrashImage {
+    pub fn new(combohash: ComboCrashImageHash) -> ComboCrashImage {
+        ComboCrashImage {
+            hash: combohash,
+            pmem: match combohash.pmem {
+                Some(hash) => Some(CrashImage::new(hash)),
+                None => None,
+            },
+            nvme: match combohash.nvme {
+                Some(hash) => Some(CrashImage::new(hash)),
+                None => None,
+            },
             originating_crashes: Vec::new(),
+        }
+    }
+
+    pub fn get_pmem_hash(&self) -> Option<CrashImageHash> {
+        self.pmem.as_ref().map(|x| x.hash)
+    }
+
+    pub fn get_nvme_hash(&self) -> Option<CrashImageHash> {
+        self.nvme.as_ref().map(|x| x.hash)
+    }
+
+    pub fn get_pmem_heuristic(&self) -> Option<HeuristicState> {
+        self.pmem.as_ref().map(|x| x.heuristic.clone())
+    }
+
+    pub fn get_nvme_heuristic(&self) -> Option<HeuristicState> {
+        self.nvme.as_ref().map(|x| x.heuristic.clone())
+    }
+
+    pub fn set_pmem_heuristic(&mut self, heuristic: HeuristicState) {
+        if let Some(pmem) = &mut self.pmem {
+            pmem.heuristic = heuristic;
+        }
+    }
+
+    pub fn set_nvme_heuristic(&mut self, heuristic: HeuristicState) {
+        if let Some(nvme) = &mut self.nvme {
+            nvme.heuristic = heuristic;
         }
     }
 }

@@ -15,6 +15,7 @@ use futures_executor::ThreadPool;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use vinter_common::trace::PmemTraceEntry;
+use vinter_common::{ComboCrashImage, ComboCrashImageHash, CrashImageHash};
 use vinter_trace::WorkDir;
 
 use std::sync::mpsc::channel;
@@ -26,8 +27,8 @@ use vinter_common::{
     config::{Config, CrashImageGenerator, CrashImageGeneratorOptions, Test},
     fptree::FailurePointTree,
     trace::{self, TraceEntry},
-    CrashImage, CrashImageHash, CrashMetadata, CrashPersistenceType, HeuristicState, IncludeNT,
-    SemanticState, SemanticStateHash,
+    CrashMetadata, CrashPersistenceType, HeuristicState, IncludeNT, SemanticState,
+    SemanticStateHash,
 };
 use vinter_trace::tracer::trace_vm;
 
@@ -37,6 +38,11 @@ mod pmem;
 pub use pmem::{
     AccessedMemory, DisplayDirtyCacheLine, WarningType, X86PersistentMemory, CACHELINE_SIZE,
 };
+
+enum CrashImageType {
+    Pmem,
+    Nvme,
+}
 
 pub struct MemoryReplayer {
     pub mem: Rc<RefCell<X86PersistentMemory>>,
@@ -183,7 +189,7 @@ pub struct GenericCrashImageGenerator {
     log: File,
     rng: fastrand::Rng,
     /// Generated crash images, indexed by their hash.
-    pub crash_images: HashMap<CrashImageHash, CrashImage>,
+    pub crash_images: HashMap<ComboCrashImageHash, ComboCrashImage>,
     /// Semantic states extracted the crash images, indexed by their hash.
     pub semantic_states: HashMap<SemanticStateHash, SemanticState>,
     /// Warnings happening during crash image generation, with their trace location.
@@ -196,6 +202,9 @@ pub struct GenericCrashImageGenerator {
     failed_recovery_count: usize,
     stacktrace: bool,
     qemu_tracer: bool,
+    work_dir: WorkDir,
+    last_pmem_hash: Option<CrashImageHash>,
+    last_nvme_hash: Option<CrashImageHash>,
     timing_start_trace: Instant,
     timing_start_crash_image_generation: Instant,
     timing_start_semantic_state_generation: Instant,
@@ -304,8 +313,10 @@ impl GenericCrashImageGenerator {
             .context("could not create pmem_base_img path")?;
         let nvme_base_img = PathBuf::from_str(work_dir_config.nvme_base_image_path().as_str())
             .context("could not create nvme_base_img path")?;
-        let final_img = output_dir.join("final.img");
-        let trace_bin = output_dir.join("trace.bin");
+        let final_img = PathBuf::from_str(work_dir_config.panda_final_img_path().as_str())
+            .context("could not create panda_final_img_path path")?;
+        let trace_bin = PathBuf::from_str(work_dir_config.trace_path().as_str())
+            .context("could not create trace_path path")?;
         let crash_images_dir = output_dir.join("crash_images");
         let recovery_traces_dir = output_dir.join("recovery_traces");
         let crash_image_states_dir = output_dir.join("crash_image_states");
@@ -318,7 +329,7 @@ impl GenericCrashImageGenerator {
             check_and_remove_file(&img).context("failed to clean up img.qcow2")?;
             check_and_remove_file(&pmem_base_img).context("failed to clean up pmem_base_img")?;
             check_and_remove_file(&nvme_base_img).context("failed to clean up nvme_base_img")?;
-            check_and_remove_file(&final_img).context("failed to clean up final.img")?;
+            check_and_remove_file(&final_img).context("failed to clean up panda_final.img")?;
             check_and_remove_file(&trace_bin).context("failed to clean up trace.bin")?;
             check_and_remove_dir(&gcov_dir).context("failed to clean up gcov directory")?;
         }
@@ -345,7 +356,7 @@ impl GenericCrashImageGenerator {
             }
         }
 
-        let crash_images: HashMap<CrashImageHash, CrashImage> =
+        let crash_images: HashMap<ComboCrashImageHash, ComboCrashImage> =
             if rerun_config.semantic_state && !rerun_config.crash_image {
                 let crash_images_index = output_dir.join("crash_images").join("index.yaml");
                 if !crash_images_index.exists() {
@@ -428,6 +439,8 @@ impl GenericCrashImageGenerator {
             CrashImageGenerator::FailurePointTree
         ) || generate_stacktrace;
 
+        let work_dir = WorkDir::new(&output_dir.to_str().unwrap().to_string());
+
         Ok(GenericCrashImageGenerator {
             vm_config_path,
             vm_config,
@@ -447,6 +460,9 @@ impl GenericCrashImageGenerator {
             failed_recovery_count: 0,
             stacktrace,
             qemu_tracer,
+            work_dir,
+            last_pmem_hash: None,
+            last_nvme_hash: None,
             timing_start_trace: Instant::now(),
             timing_start_crash_image_generation: Instant::now(),
             timing_start_semantic_state_generation: Instant::now(),
@@ -539,7 +555,7 @@ impl GenericCrashImageGenerator {
             .arg("--qcow")
             .arg(self.output_dir.join("img.qcow2"))
             .arg("--trace")
-            .arg(self.trace_path())
+            .arg(self.work_dir.trace_path())
             .args(["--trace-what", "write,fence,flush,hypercall"])
             .args(["--begin-trace", "hypercall"])
             .arg("--run")
@@ -555,7 +571,7 @@ impl GenericCrashImageGenerator {
 
         procbuild
             .arg("--save-pmem")
-            .arg(self.output_dir.join("final.img"))
+            .arg(self.work_dir.panda_final_img_path())
             .arg(&self.vm_config_path)
             .args(metadata_arg);
 
@@ -574,7 +590,7 @@ impl GenericCrashImageGenerator {
     }
 
     /// Trace recovery of a crash image, for use in the cross-failure heuristic.
-    pub fn trace_recovery(&self, crash_img_hash: &CrashImageHash) -> Result<PathBuf> {
+    pub fn trace_recovery(&self, crash_img_hash: &ComboCrashImageHash) -> Result<PathBuf> {
         writeln!(
             &self.log,
             "\n{:=<80}\nImage: {}\n",
@@ -594,7 +610,17 @@ impl GenericCrashImageGenerator {
             .arg("--qcow")
             .arg(self.output_dir.join("img.qcow2"))
             .arg("--load-pmem")
-            .arg(self.crash_image_path(crash_img_hash))
+            .arg(
+                self.crash_image_path(
+                    &crash_img_hash
+                        .get_pmem_hash()
+                        .context(format!(
+                            "Combo Crash Image Hash {} does not have a PMEM hash",
+                            crash_img_hash.get_combo_hash_string()
+                        ))
+                        .unwrap(),
+                ),
+            )
             .arg("--trace")
             .arg(&path);
 
@@ -627,11 +653,6 @@ impl GenericCrashImageGenerator {
         Ok(path)
     }
 
-    /// Returns the path to the pre-failure trace file.
-    pub fn trace_path(&self) -> PathBuf {
-        self.output_dir.join("trace.bin")
-    }
-
     /// Returns the output path to a crash image with the given hash.
     fn crash_image_path(&self, hash: &CrashImageHash) -> PathBuf {
         self.output_dir
@@ -640,18 +661,18 @@ impl GenericCrashImageGenerator {
     }
 
     /// Returns the output path to a post-failure recovery trace.
-    fn recovery_trace_path(&self, hash: &CrashImageHash) -> PathBuf {
+    fn recovery_trace_path(&self, hash: &ComboCrashImageHash) -> PathBuf {
         self.output_dir
             .join("recovery_traces")
-            .join(format!("{}.bin", hash.get_hash().to_hex()))
+            .join(format!("{}.bin", hash.get_combo_hash_string()))
     }
 
     /// Returns the output path to a semantic state for the given crash image.
-    fn crash_image_state_path(&self, hash: &CrashImageHash, ext: &str) -> PathBuf {
+    fn crash_image_state_path(&self, hash: &ComboCrashImageHash, ext: &str) -> PathBuf {
         // TODO: enum instead of str for ext?
         self.output_dir.join("crash_image_states").join(format!(
             "{}.{}",
-            hash.get_hash().to_hex(),
+            hash.get_combo_hash_string(),
             ext
         ))
     }
@@ -665,7 +686,7 @@ impl GenericCrashImageGenerator {
 
     fn run_state_extractor(
         &self,
-        crash_img: &CrashImage,
+        crash_img: &ComboCrashImage,
         qcow: &std::path::Path,
     ) -> Result<(PathBuf, PathBuf, std::process::Child, Option<TempDir>)> {
         let (covext_dir, covext_cmd) = self.create_covext_cmd()?;
@@ -696,7 +717,17 @@ impl GenericCrashImageGenerator {
             .arg("--qcow")
             .arg(qcow)
             .arg("--load-pmem")
-            .arg(self.crash_image_path(&crash_img.hash))
+            .arg(
+                self.crash_image_path(
+                    &crash_img
+                        .get_pmem_hash()
+                        .context(format!(
+                            "Combo Crash Image Hash {} does not have a PMEM hash",
+                            crash_img.hash
+                        ))
+                        .unwrap(),
+                ),
+            )
             .arg("--trace")
             .arg(&trace_path)
             .args(["--trace-what", "hypercall"])
@@ -727,7 +758,7 @@ impl GenericCrashImageGenerator {
     fn reads_heuristic(
         &mut self,
         trace_id: usize,
-        hash: &CrashImageHash,
+        hash: &ComboCrashImageHash,
         mem: &X86PersistentMemory,
     ) -> Result<AccessedMemory> {
         let trace_path = self.recovery_trace_path(hash);
@@ -744,21 +775,25 @@ impl GenericCrashImageGenerator {
             }
             self.failed_recovery_count += 1;
         }
-        self.crash_images
-            .entry(*hash)
-            .and_modify(|img| match &mut img.heuristic {
+        self.crash_images.entry(*hash).and_modify(|img| {
+            match &mut img
+                .get_pmem_heuristic()
+                .context("Crash Image Combo has no PMEM image")
+                .unwrap()
+            {
                 HeuristicState::NotConsidered => {
-                    img.heuristic = HeuristicState::HeuristicApplied {
+                    img.set_pmem_heuristic(HeuristicState::HeuristicApplied {
                         heuristic_images: Vec::new(),
                         fences: vec![trace_id],
                         read_lines: accessed.lines().len(),
-                    };
+                    });
                 }
                 HeuristicState::HeuristicApplied { fences, .. } => {
                     fences.push(trace_id);
                 }
                 _ => {}
-            });
+            }
+        });
 
         // Include the results from the previous heuristic run to prevent cases where lines were deleted.
         let result = if let Some(last) = self.last_reads_heuristic.take() {
@@ -793,23 +828,36 @@ impl GenericCrashImageGenerator {
     fn insert_crash_image(
         &mut self,
         fence_id: usize,
-        mem: &mut X86PersistentMemory,
+        crash_image_type: CrashImageType,
+        pmem_mem: &mut X86PersistentMemory,
         checkpoint_id: isize,
         callstack_option: Option<Vec<u64>>,
     ) -> Result<()> {
         use std::collections::hash_map::Entry;
         macro_rules! image_entry {
-            ($image:expr) => {{
+            ($image: expr, $store_last: expr) => {{
                 let image = $image;
+                let store_last = $store_last;
                 let hash = CrashImageHash::new(image.hash().into());
+                let combohash = if let CrashImageType::Pmem = crash_image_type {
+                    if store_last {
+                        self.last_pmem_hash = Some(hash);
+                    }
+                    ComboCrashImageHash::new(Some(hash), self.last_nvme_hash)
+                } else {
+                    if store_last {
+                        self.last_nvme_hash = Some(hash);
+                    }
+                    ComboCrashImageHash::new(self.last_pmem_hash, Some(hash))
+                };
                 let path = self.crash_image_path(&hash);
-                match self.crash_images.entry(hash) {
+                match self.crash_images.entry(combohash) {
                     Entry::Vacant(e) => {
                         image.persist(&mut File::create(path)?)?;
-                        e.insert(CrashImage::new(hash.clone()))
+                        e.insert(ComboCrashImage::new(combohash.clone()))
                     }
                     // the closure will never be called, it just makes the borrow checker happy
-                    e => e.or_insert_with(|| CrashImage::new(hash.clone())),
+                    e => e.or_insert_with(|| ComboCrashImage::new(combohash.clone())),
                 }
             }};
         }
@@ -832,11 +880,11 @@ impl GenericCrashImageGenerator {
             }
         }
 
-        let no_writes = mem.dirty_lines.is_empty();
+        let no_writes = pmem_mem.dirty_lines.is_empty();
 
         // At each relevant fence, create crash images:
         // 1. with no pending writes persisted
-        image_entry!(&mem.image)
+        image_entry!(&pmem_mem.image, false)
             .originating_crashes
             .push(CrashMetadata {
                 fence_id,
@@ -855,14 +903,14 @@ impl GenericCrashImageGenerator {
         }
 
         // 2. with all pending writes persisted
-        let mut fully_persisted_mem = mem.try_clone()?;
+        let mut fully_persisted_mem = pmem_mem.try_clone()?;
         fully_persisted_mem.persist_unpersisted();
-        let fully_persisted_img = image_entry!(&fully_persisted_mem.image);
+        let fully_persisted_img = image_entry!(&fully_persisted_mem.image, true);
         fully_persisted_img.originating_crashes.push(CrashMetadata {
             fence_id,
             persistence_type: CrashPersistenceType::FullyPersisted {
-                persisted_lines: mem.dirty_lines.keys().copied().collect(),
-                include_nt: if mem.dirty_lines.values().any(|l| l.has_nt_stores()) {
+                persisted_lines: pmem_mem.dirty_lines.keys().copied().collect(),
+                include_nt: if pmem_mem.dirty_lines.values().any(|l| l.has_nt_stores()) {
                     IncludeNT::Full
                 } else {
                     IncludeNT::None
@@ -881,11 +929,11 @@ impl GenericCrashImageGenerator {
         if do_subsets {
             let include_lines =
                 if let CrashImageGenerator::Heuristic = self.generator_options.algorithm {
-                    self.reads_heuristic(fence_id, &fully_persisted_img_hash, mem)?
+                    self.reads_heuristic(fence_id, &fully_persisted_img_hash, pmem_mem)?
                 } else {
                     // Without heuristic, consider all modified lines.
-                    fully_persisted_img.heuristic = HeuristicState::AllConsidered;
-                    AccessedMemory::from_lines(mem.dirty_lines.keys().copied())
+                    fully_persisted_img.set_pmem_heuristic(HeuristicState::AllConsidered);
+                    AccessedMemory::from_lines(pmem_mem.dirty_lines.keys().copied())
                 };
             // Do we have any unpersisted reads?
             if !include_lines.is_empty() {
@@ -896,7 +944,7 @@ impl GenericCrashImageGenerator {
                     let yield_image = |image: &MemoryImageMmap,
                                        persistence_types: Vec<CrashPersistenceType>|
                      -> Result<()> {
-                        let entry = image_entry!(image);
+                        let entry = image_entry!(image, false);
                         for persistence_type in persistence_types {
                             entry.originating_crashes.push(CrashMetadata {
                                 fence_id,
@@ -907,7 +955,12 @@ impl GenericCrashImageGenerator {
                         heuristic_images.insert(entry.hash);
                         Ok(())
                     };
-                    mem.generate_crash_images(fence_id, include_lines, &mut rng, yield_image)?;
+                    pmem_mem.generate_crash_images(
+                        fence_id,
+                        include_lines,
+                        &mut rng,
+                        yield_image,
+                    )?;
                 }
                 self.rng = rng;
                 if let HeuristicState::HeuristicApplied {
@@ -917,7 +970,9 @@ impl GenericCrashImageGenerator {
                     .crash_images
                     .get_mut(&fully_persisted_img_hash)
                     .unwrap()
-                    .heuristic
+                    .get_pmem_heuristic()
+                    .context("Crash Image Combo has no PMEM image")
+                    .unwrap()
                 {
                     *imgs = HashSet::from_iter(imgs.iter().copied())
                         .union(&heuristic_images)
@@ -929,7 +984,6 @@ impl GenericCrashImageGenerator {
         Ok(())
     }
 
-    /// Replay the generated trace and generate crash images.
     pub fn replay(&mut self) -> Result<(usize, Vec<String>)> {
         use std::collections::hash_map::Entry;
 
@@ -948,11 +1002,10 @@ impl GenericCrashImageGenerator {
                 || checkpoint_range.as_ref().unwrap().contains(&checkpoint_id)
         };
 
-        let mut orig_img = None;
-        let orig_str;
+        let mut orig_pmem_img = None;
         if self.pmem_file().is_some() {
-            orig_str = self.pmem_file().clone().unwrap();
-            orig_img = Some(File::open(&orig_str)?);
+            let orig_str = self.pmem_file().clone().unwrap();
+            orig_pmem_img = Some(File::open(&orig_str)?);
         }
 
         let nt_crashes: Option<Vec<CrashMetadata>> =
@@ -964,17 +1017,19 @@ impl GenericCrashImageGenerator {
             };
 
         // unwrap: PMEM size will always fit in u64/usize
-        let image = MemoryImageMmap::new_from_orig(
+        let pmem_image = MemoryImageMmap::new_from_orig(
             &self.output_dir,
             self.vm_config.vm.pmem_len.try_into().unwrap(),
-            orig_img,
+            orig_pmem_img,
         )?;
-        let mem = X86PersistentMemory::new(image, self.generator_options.clone(), nt_crashes)?;
+        let mem = X86PersistentMemory::new(pmem_image, self.generator_options.clone(), nt_crashes)?;
         let mut replayer = MemoryReplayer::new(mem);
 
         // grab a reference to the memory so that we can access it while processing the trace
-        let replayer_mem = replayer.mem.clone();
-        let trace_file = File::open(self.trace_path()).context("could not open trace file")?;
+        let replayer_pmem_mem = replayer.mem.clone();
+
+        let trace_file =
+            File::open(self.work_dir.trace_path()).context("could not open trace file")?;
 
         let processed_trace = replayer.process_trace(BufReader::new(trace_file));
 
@@ -1003,7 +1058,8 @@ impl GenericCrashImageGenerator {
                         {
                             self.insert_crash_image(
                                 id,
-                                &mut replayer_mem.borrow_mut(),
+                                CrashImageType::Pmem,
+                                &mut replayer_pmem_mem.borrow_mut(),
                                 last_hypercall_checkpoint,
                                 None,
                             )?;
@@ -1029,7 +1085,8 @@ impl GenericCrashImageGenerator {
                             {
                                 self.insert_crash_image(
                                     id,
-                                    &mut replayer_mem.borrow_mut(),
+                                    CrashImageType::Pmem,
+                                    &mut replayer_pmem_mem.borrow_mut(),
                                     last_hypercall_checkpoint,
                                     Some(metadata.kernel_stacktrace),
                                 )?;
@@ -1042,7 +1099,8 @@ impl GenericCrashImageGenerator {
                         if current_writes && within_checkpoint_range(last_hypercall_checkpoint) {
                             self.insert_crash_image(
                                 id,
-                                &mut replayer_mem.borrow_mut(),
+                                CrashImageType::Pmem,
+                                &mut replayer_pmem_mem.borrow_mut(),
                                 last_hypercall_checkpoint,
                                 Some(metadata.kernel_stacktrace),
                             )?;
@@ -1056,9 +1114,13 @@ impl GenericCrashImageGenerator {
                     PmemTraceEntry::Read { .. } => {}
                     PmemTraceEntry::Wbinvd => {} // Flushes are only considered when using the FailurePointTree, as the QEMU Tracer does not support a stacktrace (yet), we ignore them here
                 },
-                TraceEntry::Nvme { event, .. } => {
-                    bail!("NVMe events are not supported yet: {:?}", event);
-                }
+                TraceEntry::Nvme { event, .. } => match event.clone() {
+                    _ => {
+                        bail! {"NVMe events are not yet supported: {:?}", event}
+                    } //NvmeTraceEntry::Write { .. } => {}
+                      //NvmeTraceEntry::Read { .. } => {}
+                      //NvmeTraceEntry::Flush => {}
+                },
             }
         }
 
@@ -1066,35 +1128,44 @@ impl GenericCrashImageGenerator {
         serde_yaml::to_writer(&index_file, &self.crash_images)
             .context("failed writing crash_images/index.yaml")?;
 
-        for warning in &replayer_mem.borrow().warnings {
+        for warning in &replayer_pmem_mem.borrow().warnings {
             self.push_warning(warning.trace_id, warning.what);
         }
 
-        // Check that replay was correct by comparing with final.img from the tracer.
+        // Check that replay was correct by comparing with panda_final.img from the tracer.
 
         let mut final_images = Vec::new();
 
+        let mut mem = replayer_pmem_mem.borrow_mut();
+        mem.persist_unpersisted();
+
         if self.qemu_tracer {
-            let work_dir_config = WorkDir::new(&self.output_dir.to_str().unwrap().to_string());
             if self.vm_config.vm.run_on_pmem {
-                final_images
-                    .push(PathBuf::from_str(work_dir_config.pmem_image_path().as_str()).unwrap());
+                let hash: blake3::Hash = mem.image.hash().into();
+                final_images.push((
+                    hash,
+                    PathBuf::from_str(self.work_dir.pmem_image_path().as_str()).unwrap(),
+                ));
             }
             if self.vm_config.vm.run_on_nvme {
-                final_images
-                    .push(PathBuf::from_str(work_dir_config.nvme_image_path().as_str()).unwrap());
+                let hash: blake3::Hash = mem.image.hash().into();
+                final_images.push((
+                    hash,
+                    PathBuf::from_str(self.work_dir.nvme_image_path().as_str()).unwrap(),
+                ));
             }
         } else {
-            final_images.push(self.output_dir.join("final.img"));
+            let hash: blake3::Hash = mem.image.hash().into();
+            final_images.push((
+                hash,
+                PathBuf::from_str(self.work_dir.panda_final_img_path().as_str()).unwrap(),
+            ));
         }
 
         let mut replay_image_missmatches = Vec::new();
 
-        for final_path in final_images {
+        for (replay_hash, final_path) in final_images {
             if let Ok(mut final_img) = File::open(final_path.clone()) {
-                let mut mem = replayer_mem.borrow_mut();
-                mem.persist_unpersisted();
-                let replay_hash: blake3::Hash = mem.image.hash().into();
                 let mut final_mem = Vec::new();
                 final_img.read_to_end(&mut final_mem)?;
                 let final_hash = blake3::hash(&final_mem);
@@ -1107,13 +1178,15 @@ impl GenericCrashImageGenerator {
                         println!("     replay: {}", replay_hash);
                         println!("     final:  {}", final_hash);
                     } else {
-                        if replay_image_missmatches.is_empty() {
-                            replay_image_missmatches.push(format!("replay: {}", replay_hash));
-                        }
                         replay_image_missmatches.push(format!(
-                            "{}: {}",
+                            "{}:{}",
                             final_path.file_name().unwrap().to_str().unwrap(),
-                            final_hash
+                            final_hash,
+                        ));
+                        replay_image_missmatches.push(format!(
+                            "{}_replay:{}",
+                            final_path.file_name().unwrap().to_str().unwrap(),
+                            replay_hash
                         ));
                     }
                 }
