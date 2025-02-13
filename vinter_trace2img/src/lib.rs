@@ -39,6 +39,9 @@ pub use pmem::{
     AccessedMemory, DisplayDirtyCacheLine, WarningType, X86PersistentMemory, CACHELINE_SIZE,
 };
 
+// To be implemented
+// mod nvme;
+
 enum CrashImageType {
     Pmem,
     Nvme,
