@@ -569,7 +569,8 @@ impl ResultAnalyzer {
                             dirty_lines.iter().join(", ")
                         )
                     }
-                    CrashPersistenceType::NothingPersisted => {
+                    CrashPersistenceType::NothingPersisted
+                    | CrashPersistenceType::NVMeRandomImage => {
                         println!("{}", fence_str.normal())
                     }
                     CrashPersistenceType::NoWrites => println!("{} (no writes)", fence_str.white()),

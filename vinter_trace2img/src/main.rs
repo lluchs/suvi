@@ -29,7 +29,7 @@ use vinter_common::{
 };
 use vinter_trace2img::{
     AccessedMemory, DisplayDirtyCacheLine, GenericCrashImageGenerator, MemoryReplayer,
-    PartialRerunConfig, WarningType, X86PersistentMemory,
+    PartialRerunConfig, WarningType, X86PersistentMemory, NvmeDevice,
 };
 
 #[derive(Parser)]
@@ -114,7 +114,8 @@ struct JSONData {
     vm: String,
     test: String,
     tech: String,
-    fences: usize,
+    pmem_fences: usize,
+    nvme_flushes: usize,
     crash_images: usize,
     semantic_states: usize,
     warnings: HashMap<WarningType, Vec<String>>,
@@ -144,11 +145,13 @@ async fn main() -> Result<()> {
             trace,
             output,
         } => {
-            let image = MemoryImageMmap::new_in(&trace.parent().unwrap(), pmem_len)?;
+            let pmem_image = MemoryImageMmap::new_in(&trace.parent().unwrap(), pmem_len)?;
+            let nvme_image = MemoryImageMmap::new_in(&trace.parent().unwrap(), pmem_len)?;
             let options = CrashImageGeneratorOptions::default();
-            let mem = X86PersistentMemory::new(image, options, None)?;
-            let mut replayer = MemoryReplayer::new(mem);
-            let mem = replayer.mem.clone();
+            let pmem_mem = X86PersistentMemory::new(pmem_image, options, None)?;
+            let nvme_device = NvmeDevice::new(nvme_image.to_vec());
+            let mut replayer = MemoryReplayer::new(Some(pmem_mem), Some(nvme_device), &trace.parent().unwrap());
+            let mem = replayer.pmem_mem.clone();
             let detail_fences: HashSet<usize> = detail_fences.into_iter().collect();
             let dir = trace.parent().unwrap();
             // Find heuristic images to mark read lines in the output later.
@@ -234,7 +237,7 @@ async fn main() -> Result<()> {
                     _ => {}
                 }
             }
-            let mut mem = replayer.mem.borrow_mut();
+            let mut mem = replayer.pmem_mem.borrow_mut();
             mem.print_unpersisted();
             if include_unpersisted {
                 mem.persist_unpersisted();
@@ -429,7 +432,7 @@ fn run_test1(
     generator_options: CrashImageGeneratorOptions,
     rerun_config: PartialRerunConfig,
     qemu_tracer: bool,
-) -> Result<(GenericCrashImageGenerator, PathBuf, usize, Vec<String>)> {
+) -> Result<(GenericCrashImageGenerator, PathBuf, usize, usize, Vec<String>)> {
     let mut fences_log_text = "fences";
     if matches!(
         generator_options.algorithm,
@@ -462,7 +465,8 @@ fn run_test1(
         }
     }
 
-    let mut fences_with_writes = 0;
+    let mut pmem_fences_with_writes = 0;
+    let mut nvme_flushes_with_writes = 0;
     let mut replay_image_missmatches = Vec::new();
 
     if rerun_config.crash_image {
@@ -470,13 +474,14 @@ fn run_test1(
             println!("Replaying trace...");
         }
 
-        (fences_with_writes, replay_image_missmatches) = gen.replay().context("replay failed")?;
+        (pmem_fences_with_writes, nvme_flushes_with_writes, replay_image_missmatches) = gen.replay().context("replay failed")?;
 
         if !json {
             println!(
-                "Replay finished. {} {} with writes, {} crash images, {} warnings",
-                fences_with_writes,
+                "Replay finished. {} PMEM {} with writes, {} NVMe flushes with writes, {} crash images, {} warnings",
+                pmem_fences_with_writes,
                 fences_log_text,
+                nvme_flushes_with_writes,
                 gen.crash_images.len(),
                 gen.warnings.len()
             );
@@ -489,13 +494,14 @@ fn run_test1(
     Ok((
         gen,
         test_config,
-        fences_with_writes,
+        pmem_fences_with_writes,
+        nvme_flushes_with_writes,
         replay_image_missmatches,
     ))
 }
 
 async fn run_test2(
-    t1_result: Result<(GenericCrashImageGenerator, PathBuf, usize, Vec<String>)>,
+    t1_result: Result<(GenericCrashImageGenerator, PathBuf, usize, usize, Vec<String>)>,
     rerun_config: PartialRerunConfig,
     json: bool,
     verbose: bool,
@@ -504,7 +510,7 @@ async fn run_test2(
     pool: &ThreadPool,
     poolguard: &Arc<Semaphore>,
 ) -> Result<GenericCrashImageGenerator> {
-    let (mut gen, test, fences_with_writes, replay_image_missmatches) = t1_result?;
+    let (mut gen, test, pmem_fences_with_writes, nvme_flushes_with_writes, replay_image_missmatches) = t1_result?;
 
     if rerun_config.semantic_state {
         if !json {
@@ -538,7 +544,8 @@ async fn run_test2(
         vm,
         test: test.file_stem().unwrap().to_str().unwrap().to_string(),
         tech: tech_config,
-        fences: fences_with_writes,
+        pmem_fences: pmem_fences_with_writes,
+        nvme_flushes: nvme_flushes_with_writes,
         crash_images: gen.crash_images.len(),
         semantic_states: gen.semantic_states.len(),
         warnings: text_warnings,

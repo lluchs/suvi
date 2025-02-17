@@ -11,7 +11,7 @@ file1=$1
 file2=$2
 tmp=$(mktemp -d)
 
-RESULT_COLUMNS="fences, crash_images, semantic_states"
+RESULT_COLUMNS="pmem_fences, nvme_flushes, crash_images, semantic_states"
 results_to_table() {
   jq -r '
     [to_entries[] |

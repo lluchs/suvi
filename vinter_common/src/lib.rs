@@ -104,6 +104,8 @@ pub enum CrashPersistenceType {
         /// Dirty lines are all lines that are not (fully) persisted in this image.
         dirty_lines: Vec<usize>,
     },
+    /// Image generated from NVMe random heuristic.
+    NVMeRandomImage,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug, Clone, Serialize, Deserialize)]
