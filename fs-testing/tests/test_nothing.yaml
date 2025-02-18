@@ -1,0 +1,5 @@
+# also check atomic ctime/mtime update
+trace_cmd_suffix: "hypercall checkpoint 1 && sleep 1 && hypercall checkpoint 2"
+# old test: `&& umount /mnt && sync && hypercall checkpoint 3`
+checkpoint_range: [1, 2]
+dump_cmd_suffix: "rm -r /mnt/*"
