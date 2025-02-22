@@ -133,15 +133,6 @@ impl TraceEntry {
     }
 }
 
-/// Helper to make filter_map() work with error handling.
-fn lift_option<T>(r: Result<Option<T>>) -> Option<Result<T>> {
-    match r {
-        Ok(None) => None,
-        Ok(Some(o)) => Some(Ok(o)),
-        Err(e) => Some(Err(e)),
-    }
-}
-
 pub struct BinTraceIterator<R: Read> {
     file: R,
 }
