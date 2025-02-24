@@ -507,7 +507,7 @@ async fn run_test2(
         }
         gen.extract_semantic_states(pool, poolguard)
             .await
-            .context("semantic state extraction failed")?;
+            .context(format!("semantic state extraction for {} on {} failed", vm, test.file_stem().unwrap().to_str().unwrap().to_string()))?;
     }
 
     let now = Instant::now();
