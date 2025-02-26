@@ -1,7 +1,7 @@
 use crossbeam_channel::{select, Receiver};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::collections::VecDeque;
 
 use vinter_common::trace::{NvmeTraceEntry, PmemTraceEntry, TraceEntry, TraceWriter};
 
@@ -100,8 +100,11 @@ impl<W: Write> TraceQueue<W> {
                     action,
                 });
                 let text = format!("HYPERCALL {}\n", uppercase_action);
-                self.pipe_writer.write_fmt(format_args!("{}", text)).unwrap();
+                self.pipe_writer
+                    .write_fmt(format_args!("{}", text))
+                    .unwrap();
                 self.pipe_writer.flush().unwrap();
+                self.trace_out.flush().unwrap();
             }
             TraceMessage::Pmem(event) => {
                 self.insert_complete(TraceEntry::Pmem {
