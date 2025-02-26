@@ -104,6 +104,8 @@
         [[ -e "$dir/panda_vinter_trace.so" ]] || ln -s "../../../../release/libvinter_trace.so" "$dir/panda_vinter_trace.so"
         export PANDA_DIR="$PWD/target/panda"
         export VINTER_TRACE_CMD="$PWD/vinter_trace/vinter_trace.py"
+        # QEMU discovery
+        export QEMU_BIN_DIR="${qemu-suvi}/bin"
         # Put python3Full first so that we don't get python3
         export PATH="${pkgs.python3Full}/bin:$PATH"
       '';

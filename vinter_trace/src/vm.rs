@@ -9,12 +9,8 @@ use vinter_common::config::Config;
 use vinter_common::trace::{QEMUBeginWhere, TcgPluginConfig, TraceOption};
 extern crate libc;
 
-use const_format::formatcp;
-
-// TODO: Make this configurable?
-const QEMU_BASE_PATH: &str = "qemu_bin";
+const QEMU_BIN_DIR: &str = "qemu_bin";
 const QEMU_SYSTEM_BIN: &str = "qemu-system-x86_64";
-const QEMU_SYSTEM_PATH: &str = formatcp!("{}/{}", QEMU_BASE_PATH, QEMU_SYSTEM_BIN);
 
 pub struct TraceVM {
     pipe: Pipe,
@@ -52,7 +48,13 @@ impl TraceVM {
             File::create(&trace_config.io_log_path()).expect("Could not create io log file");
         let log_file = File::create(&trace_config.log_path()).expect("Could not create log file");
 
-        let mut command = Command::new(QEMU_SYSTEM_PATH);
+        let qemu_path: PathBuf = [
+            std::env::var_os("QEMU_BIN_DIR").unwrap_or(QEMU_BIN_DIR.into()),
+            QEMU_SYSTEM_BIN.into(),
+        ]
+        .iter()
+        .collect();
+        let mut command = Command::new(&qemu_path);
         // add kernel, initrd
         command.args([
             "-kernel",
@@ -127,7 +129,10 @@ impl TraceVM {
         command.args([
             "-plugin",
             plugin_config
-                .to_qemu_plugin_arg_string("target/release/libvinter_plugin.so")
+                .to_qemu_plugin_arg_string(
+                    &std::env::var("QEMU_VINTER_PLUGIN")
+                        .unwrap_or("target/release/libvinter_plugin.so".into()),
+                )
                 .as_str(),
         ]);
 
