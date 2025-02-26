@@ -15,7 +15,9 @@ use futures_executor::ThreadPool;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use vinter_common::trace::{NvmeTraceEntry, PmemTraceEntry};
-use vinter_common::{ComboCrashImage, ComboCrashImageHash, CrashImageHash};
+use vinter_common::{
+    ComboCrashImage, ComboCrashImageHash, CrashImageHash, SemanticStateHash,
+};
 use vinter_trace::WorkDir;
 
 use std::sync::mpsc::channel;
@@ -28,7 +30,6 @@ use vinter_common::{
     fptree::FailurePointTree,
     trace::{self, TraceEntry},
     CrashMetadata, CrashPersistenceType, HeuristicState, IncludeNT, SemanticState,
-    SemanticStateHash,
 };
 use vinter_trace::tracer::trace_vm;
 
@@ -648,6 +649,36 @@ impl GenericCrashImageGenerator {
         Ok(())
     }
 
+    /// Ensures that there is a boot snapshot in img.qcow2.
+    fn ensure_boot_snapshot(&self) -> Result<()> {
+        use serde_json::{json, Value};
+        let img = self.output_dir.join("img.qcow2");
+        let output = Command::new("qemu-img")
+            .args(["info", "--output=json"])
+            .arg(&img)
+            .output()?;
+        let json: Value =
+            serde_json::from_slice(&output.stdout).context("could not parse qemu-img output")?;
+        if json["snapshots"][0]["name"] != json!("boot") {
+            writeln!(
+                &self.log,
+                "Creating boot snapshot for heuristic and recovery...",
+            )?;
+            let status = trace_command()?
+                .arg("--qcow")
+                .arg(&img)
+                .arg(&self.vm_config_path)
+                .stdout(self.log.try_clone()?)
+                .stderr(self.log.try_clone()?)
+                .status()?;
+
+            if !status.success() {
+                bail!("could not create boot snapshot: {}", status);
+            }
+        }
+        Ok(())
+    }
+
     /// Trace recovery of a crash image, for use in the cross-failure heuristic.
     pub fn trace_recovery(&self, crash_img_hash: &ComboCrashImageHash) -> Result<PathBuf> {
         writeln!(
@@ -687,10 +718,7 @@ impl GenericCrashImageGenerator {
         if let Some(dir) = &covext_dir {
             procbuild.arg("--disk").arg(Self::covext_drive(dir));
         } else {
-            if !self.qemu_tracer {
-                // If this is a QEMU trace, we need to create the boot snapshot first.
-                procbuild.args(["--load-snapshot", "boot"]);
-            }
+            procbuild.args(["--load-snapshot", "boot"]);
         }
 
         procbuild
@@ -1137,6 +1165,14 @@ impl GenericCrashImageGenerator {
                 || checkpoint_range.as_ref().unwrap().contains(&checkpoint_id)
         };
 
+        // Make sure that PANDA has a boot snapshot for the Reads heuristic.
+        if matches!(
+            self.generator_options.algorithm,
+            CrashImageGenerator::Heuristic
+        ) {
+            self.ensure_boot_snapshot()?;
+        }
+
         let mut orig_pmem_img = None;
         if self.pmem_file().is_some() {
             let orig_str = self.pmem_file().clone().unwrap();
@@ -1398,6 +1434,9 @@ impl GenericCrashImageGenerator {
         pool: &ThreadPool,
         poolguard: &Arc<Semaphore>,
     ) -> Result<()> {
+        // Make sure that PANDA has booted the VM before.
+        self.ensure_boot_snapshot()?;
+
         self.timing_start_semantic_state_generation = Instant::now();
 
         let (tx, rx) = channel();
