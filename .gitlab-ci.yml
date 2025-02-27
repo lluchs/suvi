@@ -8,10 +8,15 @@ stages:
   - test
   - compare
 
-build-job:
+build-suvi:
   stage: build
   script:
     - "nix build -L ."
+
+build-vms:
+  stage: build
+  script:
+    - "nix build -L .#fs-testing.vms"
 
 test-panda:
   stage: test
