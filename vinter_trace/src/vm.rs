@@ -156,11 +156,16 @@ impl TraceVM {
             .expect("Could not open control pipe");
 
         if !is_json_output {
-            println!("Pipes opened");
+            println!("Pipes opened, Path: {}", trace_config.pipe_path());
         }
 
         pipe.wait_for(b"/bin/sh: can't access tty; job control turned off")
-            .unwrap();
+            .unwrap_or_else(|_| {
+                panic!(
+                    "Pipe {} did not receive expected startup message, aborting...",
+                    trace_config.pipe_path()
+                );
+            });
 
         if !is_json_output {
             println!("VM ready");

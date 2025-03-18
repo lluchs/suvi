@@ -537,9 +537,6 @@ pub extern "C" fn qemu_plugin_install(
             _ => panic!("unknown argument: {}", key),
         }
     }
-    if !is_json_output {
-        println!("vinter_plugin: install");
-    }
 
     unsafe {
         // NOTE: removed performance optimization for post-failure tracing because we
@@ -567,9 +564,6 @@ pub extern "C" fn qemu_plugin_install(
     // create writer thread
     let (trace_send, trace_recv) = crossbeam_channel::unbounded::<TraceMessage>();
     let (done_send, done_recv) = crossbeam_channel::bounded(0);
-    if !is_json_output {
-        println!("vinter_plugin: start writer thread");
-    }
     let handle = std::thread::spawn(move || {
         writer_main(trace_recv, done_recv, trace_out, pipe_writer);
     });
@@ -579,9 +573,6 @@ pub extern "C" fn qemu_plugin_install(
         handle,
     });
 
-    if !is_json_output {
-        println!("vinter_plugin: install successful");
-    }
     0
 }
 

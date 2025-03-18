@@ -18,7 +18,7 @@ use disasm::disassemble_at;
 
 mod pipe;
 pub mod tracer;
-mod vm;
+pub mod vm;
 
 lazy_static! {
     static ref ARGS: Args = Args::from_panda_args();

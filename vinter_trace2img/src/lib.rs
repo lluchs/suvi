@@ -603,7 +603,7 @@ impl GenericCrashImageGenerator {
 
         if self.qemu_tracer {
             let work_dir_config = WorkDir::new(&self.output_dir.to_str().unwrap().to_string());
-            let success = trace_vm(
+            let trace_ret = trace_vm(
                 work_dir_config,
                 &(self.vm_config_path),
                 self.vm_config.clone(),
@@ -611,11 +611,10 @@ impl GenericCrashImageGenerator {
                 self.is_json_output,
                 vinter_trace::tracer::TraceType::Trace,
             )
-            .context("failed to trace VM")?;
-            if !success {
-                panic!("failed to trace VM")
-            } else {
-                Ok(())
+            .context("failed to trace VM");
+            match trace_ret {
+                Ok(_) => Ok(()),
+                Err(e) => Err(e),
             }
         } else {
             self.trace_pre_failure_panda()
@@ -879,71 +878,6 @@ impl GenericCrashImageGenerator {
             .spawn()?;
 
         return Ok((state_file_path, trace_path, child, covext_dir));
-    }
-
-    fn run_qemu_state_extractor(
-        &self,
-        crash_img: &ComboCrashImage,
-    ) -> Result<(PathBuf, PathBuf, ExitStatus, bool)> {
-        let state_work_dir = self.crash_image_state_dir(&crash_img.hash);
-        let work_dir_config = WorkDir::new(&state_work_dir.to_str().unwrap().to_string());
-        let trace_ret = trace_vm(
-            work_dir_config.clone(),
-            &(self.vm_config_path),
-            self.vm_config.clone(),
-            self.test_config.clone(),
-            self.is_json_output,
-            vinter_trace::tracer::TraceType::Recovery {
-                pmem_img_path: if self.vm_config.vm.run_on_pmem {
-                    Some(
-                        self.crash_image_path(&crash_img.get_pmem_hash().unwrap(), ImageType::Pmem)
-                            .to_str()
-                            .unwrap()
-                            .to_string(),
-                    )
-                } else {
-                    None
-                },
-                nvme_img_path: if self.vm_config.vm.run_on_nvme {
-                    Some(
-                        self.crash_image_path(&crash_img.get_nvme_hash().unwrap(), ImageType::Nvme)
-                            .to_str()
-                            .unwrap()
-                            .to_string(),
-                    )
-                } else {
-                    None
-                },
-            },
-        );
-
-        let (status_code, success) = if let Ok(success) = trace_ret {
-            (0, success)
-        } else {
-            (1, false)
-        };
-
-        let log = std::fs::read(work_dir_config.log_path()).expect("could not read log");
-
-        let state_dump = if success {
-            extract_state_dump(log.as_slice())
-        } else {
-            if !self.is_json_output {
-                // Ignore errors here, state extraction will most likely also fail later on.
-                println!("Recovery for crash image {} failed", &crash_img.hash);
-            }
-            b"FAILED"
-        };
-
-        let state_file_path = self.crash_image_state_path(&crash_img.hash, "state.txt");
-        std::fs::write(state_file_path.clone(), state_dump).expect("could not write state dump");
-
-        Ok((
-            state_file_path,
-            work_dir_config.trace_path().into(),
-            ExitStatus::from_raw(status_code),
-            success,
-        ))
     }
 
     /// Run recovery on the given crash image to obtain the accessed cache lines.
@@ -1544,21 +1478,55 @@ impl GenericCrashImageGenerator {
             let localguard = poolguard.clone();
             let permit = localguard.acquire_owned().await.unwrap();
 
-            let tmp = image_hash.clone();
+            let crashimage_hash = image_hash.clone();
 
             if self.qemu_tracer {
-                let (state_file_path, trace_path, status, success) =
-                    self.run_qemu_state_extractor(image)?;
+                let state_work_dir = self.crash_image_state_dir(&image.hash);
+                let vm_config_path = self.vm_config_path.clone();
+                let vm_config = self.vm_config.clone();
+                let test_config = self.test_config.clone();
+                let is_json = self.is_json_output;
 
-                if !success {
-                    self.failed_recovery_count += 1;
-                }
+                let pmem_img_path = if self.vm_config.vm.run_on_pmem {
+                    Some(
+                        self.crash_image_path(
+                            &image_hash.get_pmem_hash().unwrap(),
+                            ImageType::Pmem,
+                        )
+                        .to_str()
+                        .unwrap()
+                        .to_string(),
+                    )
+                } else {
+                    None
+                };
+                let nvme_img_path = if self.vm_config.vm.run_on_nvme {
+                    Some(
+                        self.crash_image_path(
+                            &image_hash.get_nvme_hash().unwrap(),
+                            ImageType::Nvme,
+                        )
+                        .to_str()
+                        .unwrap()
+                        .to_string(),
+                    )
+                } else {
+                    None
+                };
 
                 pool.spawn_ok(async move {
-                    let out: Result<(SemanticState, Option<TempDir>)> =
-                        finish_state_extractor(state_file_path, status, trace_path, None);
+                    let out: Result<(SemanticState, Option<TempDir>)> = run_qemu_state_extractor(
+                        state_work_dir,
+                        vm_config_path,
+                        vm_config,
+                        test_config,
+                        pmem_img_path,
+                        nvme_img_path,
+                        is_json,
+                        crashimage_hash,
+                    );
 
-                    tx.send((tmp, out)).expect("failed!");
+                    tx.send((crashimage_hash, out)).expect("failed!");
                     drop(permit);
                 });
             } else {
@@ -1576,7 +1544,7 @@ impl GenericCrashImageGenerator {
                             tmp_image,
                         );
 
-                    tx.send((tmp, out)).expect("failed!");
+                    tx.send((crashimage_hash, out)).expect("failed!");
                     drop(permit);
                 });
             };
@@ -1586,6 +1554,10 @@ impl GenericCrashImageGenerator {
             let (state, covext) = out?;
 
             self.finish_covext(covext)?;
+
+            if !state.successful {
+                self.failed_recovery_count += 1;
+            }
 
             states
                 .entry(state.hash)
@@ -1654,6 +1626,59 @@ fn create_tmp_image(from: PathBuf) -> Result<tempfile::NamedTempFile> {
     let to = tempfile::NamedTempFile::new()?;
     std::fs::copy(from, &to)?;
     return Ok(to);
+}
+
+fn run_qemu_state_extractor(
+    state_work_dir: PathBuf,
+    vm_config_path: PathBuf,
+    vm_config: Config,
+    test_config: Test,
+    pmem_img_path: Option<String>,
+    nvme_img_path: Option<String>,
+    is_json: bool,
+    hash: ComboCrashImageHash,
+) -> Result<(SemanticState, Option<TempDir>)> {
+    let state_file_path = state_work_dir.join("state.txt");
+    let work_dir = WorkDir::new(&state_work_dir.to_str().unwrap().to_string());
+
+    let trace_ret = trace_vm(
+        work_dir.clone(),
+        &vm_config_path,
+        vm_config,
+        test_config,
+        is_json,
+        vinter_trace::tracer::TraceType::Recovery {
+            pmem_img_path,
+            nvme_img_path,
+        },
+    );
+
+    let (status_code, success) = if let Ok(success) = trace_ret {
+        (0, success)
+    } else {
+        (1, false)
+    };
+
+    let log = std::fs::read(work_dir.log_path()).expect("could not read log");
+
+    let state_dump = if success {
+        extract_state_dump(log.as_slice())
+    } else {
+        if !is_json {
+            // Ignore errors here, state extraction will most likely also fail later on.
+            println!("Recovery for crash image {} failed", &hash);
+        }
+        b"FAILED"
+    };
+
+    std::fs::write(state_file_path.clone(), state_dump).expect("could not write state dump");
+
+    finish_state_extractor(
+        state_file_path,
+        ExitStatus::from_raw(status_code),
+        work_dir.trace_path().into(),
+        None,
+    )
 }
 
 fn finish_panda_state_extractor(
