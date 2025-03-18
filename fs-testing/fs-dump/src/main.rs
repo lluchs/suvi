@@ -1,8 +1,8 @@
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::os::unix::fs::MetadataExt;
 use std::fs::File;
 use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use walkdir::WalkDir;
 
 #[derive(Serialize)]
@@ -48,21 +48,28 @@ fn main() {
                     t if t.is_file() => "F",
                     t if t.is_dir() => "D",
                     t if t.is_symlink() => "SL",
-                    _ => panic!("unexpected file type at {}", entry.path().display())
-                }.to_string(),
+                    _ => panic!("unexpected file type at {}", entry.path().display()),
+                }
+                .to_string(),
                 content: if dump_contents && entry.file_type().is_file() {
                     let mut file = File::open(entry.path()).expect("could not open file");
                     let mut contents = String::new();
-                    file.read_to_string(&mut contents).expect("could not read file contents");
+                    file.read_to_string(&mut contents)
+                        .expect("could not read file contents");
                     Some(contents)
                 } else {
                     None
                 },
                 target: if dump_contents && entry.file_type().is_symlink() {
-                    Some(std::fs::read_link(entry.path()).expect("could not read symlink").to_string_lossy().into_owned())
+                    Some(
+                        std::fs::read_link(entry.path())
+                            .expect("could not read symlink")
+                            .to_string_lossy()
+                            .into_owned(),
+                    )
                 } else {
-                    None}
-                    ,
+                    None
+                },
                 st_ino: metadata.ino(),
                 st_mode: metadata.mode(),
                 st_nlink: metadata.nlink(),
@@ -79,5 +86,18 @@ fn main() {
             },
         );
     }
+
+    let name = "QEMU_FS_DUMP";
+    let is_qemu = match std::env::var(name) {
+        Ok(v) => v == "1",
+        Err(_) => false,
+    };
+
+    if is_qemu {
+        println!("QEMU_FS_DUMP START");
+    }
     serde_json::to_writer_pretty(std::io::stdout(), &result).expect("could not serialize JSON");
+    if is_qemu {
+        println!("QEMU_FS_DUMP END");
+    }
 }

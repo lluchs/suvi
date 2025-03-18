@@ -4,8 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Error, Read, Write};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::rc::Rc;
 use std::str::FromStr;
 use std::time::Instant;
@@ -13,11 +14,10 @@ use tempdir::TempDir;
 
 use futures_executor::ThreadPool;
 use std::sync::Arc;
+use tempfile::NamedTempFile;
 use tokio::sync::Semaphore;
 use vinter_common::trace::{NvmeTraceEntry, PmemTraceEntry};
-use vinter_common::{
-    ComboCrashImage, ComboCrashImageHash, CrashImageHash, SemanticStateHash,
-};
+use vinter_common::{ComboCrashImage, ComboCrashImageHash, CrashImageHash, SemanticStateHash};
 use vinter_trace::WorkDir;
 
 use std::sync::mpsc::channel;
@@ -43,7 +43,10 @@ pub use pmem::{
 mod nvme;
 pub use nvme::NvmeDevice;
 
-enum CrashImageType {
+const START_MSG: &'static str = "QEMU_FS_DUMP START";
+const END_MSG: &'static str = "QEMU_FS_DUMP END";
+
+enum ImageType {
     Pmem,
     Nvme,
 }
@@ -309,6 +312,19 @@ fn check_and_remove_dir(path: &PathBuf) -> Result<(), Error> {
     } else {
         Ok(())
     }
+}
+
+fn extract_state_dump(data: &[u8]) -> &[u8] {
+    let start_pos = data
+        .windows(START_MSG.len())
+        .position(|win| win == START_MSG.as_bytes())
+        .expect(format!("Cound not find {} in log", START_MSG).as_str())
+        + START_MSG.len();
+    let end_pos = data
+        .windows(END_MSG.len())
+        .position(|win| win == END_MSG.as_bytes())
+        .expect(format!("Cound not find {} in log", END_MSG).as_str());
+    &data[start_pos..end_pos]
 }
 
 impl GenericCrashImageGenerator {
@@ -586,14 +602,21 @@ impl GenericCrashImageGenerator {
         writeln!(&self.log, "\n{:=<80}\n", "Pre-failure tracing ")?;
 
         if self.qemu_tracer {
-            trace_vm(
-                self.output_dir.clone(),
+            let work_dir_config = WorkDir::new(&self.output_dir.to_str().unwrap().to_string());
+            let success = trace_vm(
+                work_dir_config,
                 &(self.vm_config_path),
                 self.vm_config.clone(),
                 self.test_config.clone(),
                 self.is_json_output,
+                vinter_trace::tracer::TraceType::Trace,
             )
-            .context("failed to trace VM")
+            .context("failed to trace VM")?;
+            if !success {
+                panic!("failed to trace VM")
+            } else {
+                Ok(())
+            }
         } else {
             self.trace_pre_failure_panda()
         }
@@ -709,7 +732,7 @@ impl GenericCrashImageGenerator {
                             crash_img_hash.get_combo_hash_string()
                         ))
                         .unwrap(),
-                    CrashImageType::Pmem,
+                    ImageType::Pmem,
                 ),
             )
             .arg("--trace")
@@ -742,15 +765,15 @@ impl GenericCrashImageGenerator {
     }
 
     /// Returns the output path to a crash image with the given hash.
-    fn crash_image_path(&self, hash: &CrashImageHash, crash_image_type: CrashImageType) -> PathBuf {
+    fn crash_image_path(&self, hash: &CrashImageHash, crash_image_type: ImageType) -> PathBuf {
         self.output_dir.join("crash_images").join(format!(
             "{}.{}.img",
             hash.get_hash().to_hex(),
-            if let CrashImageType::Pmem = crash_image_type {
+            if let ImageType::Pmem = crash_image_type {
                 "pmem"
             } else {
                 "nvme"
-            }
+            },
         ))
     }
 
@@ -764,21 +787,29 @@ impl GenericCrashImageGenerator {
     /// Returns the output path to a semantic state for the given crash image.
     fn crash_image_state_path(&self, hash: &ComboCrashImageHash, ext: &str) -> PathBuf {
         // TODO: enum instead of str for ext?
-        self.output_dir.join("crash_image_states").join(format!(
-            "{}.{}",
-            hash.get_combo_hash_string(),
-            ext
-        ))
+        self.crash_image_state_dir(hash).join(ext)
+    }
+
+    /// Returns the qemu work dir buf for the given crash image.
+    fn crash_image_state_dir(&self, hash: &ComboCrashImageHash) -> PathBuf {
+        let path = self
+            .output_dir
+            .join("crash_image_states")
+            .join(format!("{}", hash.get_combo_hash_string()));
+        check_and_create_dir(&path).expect("could not create crash image state dir");
+        path
     }
 
     /// Returns the output path to a semantic state, indexed by its own hash.
     fn semantic_state_path(&self, hash: &SemanticStateHash) -> PathBuf {
-        self.output_dir
-            .join("semantic_states")
-            .join(format!("{}.txt", hash.get_hash().to_hex()))
+        self.output_dir.join("semantic_states").join(format!(
+            "{}.{}.txt",
+            hash.get_hash().to_hex(),
+            if self.qemu_tracer { "qemu" } else { "panda" }
+        ))
     }
 
-    fn run_state_extractor(
+    fn run_panda_state_extractor(
         &self,
         crash_img: &ComboCrashImage,
         qcow: &std::path::Path,
@@ -795,7 +826,7 @@ impl GenericCrashImageGenerator {
             suffix = self.test_config.dump_cmd_suffix,
             covext = covext_cmd
         );
-        let cmd_output_path = self.crash_image_state_path(&crash_img.hash, "state.txt");
+        let state_file_path = self.crash_image_state_path(&crash_img.hash, "state.txt");
         let trace_path = self.crash_image_state_path(&crash_img.hash, "trace.bin");
         let log_path = self.crash_image_state_path(&crash_img.hash, "log");
 
@@ -820,7 +851,7 @@ impl GenericCrashImageGenerator {
                             crash_img.hash
                         ))
                         .unwrap(),
-                    CrashImageType::Pmem,
+                    ImageType::Pmem,
                 ),
             )
             .arg("--trace")
@@ -830,7 +861,7 @@ impl GenericCrashImageGenerator {
             .arg("--run")
             .arg(cmd)
             .arg("--cmd-output")
-            .arg(&cmd_output_path);
+            .arg(&state_file_path);
 
         if let Some(dir) = &covext_dir {
             procbuild.arg("--disk").arg(Self::covext_drive(&dir));
@@ -846,7 +877,73 @@ impl GenericCrashImageGenerator {
             .stdout(log.try_clone()?)
             .stderr(log.try_clone()?)
             .spawn()?;
-        return Ok((cmd_output_path, trace_path, child, covext_dir));
+
+        return Ok((state_file_path, trace_path, child, covext_dir));
+    }
+
+    fn run_qemu_state_extractor(
+        &self,
+        crash_img: &ComboCrashImage,
+    ) -> Result<(PathBuf, PathBuf, ExitStatus, bool)> {
+        let state_work_dir = self.crash_image_state_dir(&crash_img.hash);
+        let work_dir_config = WorkDir::new(&state_work_dir.to_str().unwrap().to_string());
+        let trace_ret = trace_vm(
+            work_dir_config.clone(),
+            &(self.vm_config_path),
+            self.vm_config.clone(),
+            self.test_config.clone(),
+            self.is_json_output,
+            vinter_trace::tracer::TraceType::Recovery {
+                pmem_img_path: if self.vm_config.vm.run_on_pmem {
+                    Some(
+                        self.crash_image_path(&crash_img.get_pmem_hash().unwrap(), ImageType::Pmem)
+                            .to_str()
+                            .unwrap()
+                            .to_string(),
+                    )
+                } else {
+                    None
+                },
+                nvme_img_path: if self.vm_config.vm.run_on_nvme {
+                    Some(
+                        self.crash_image_path(&crash_img.get_nvme_hash().unwrap(), ImageType::Nvme)
+                            .to_str()
+                            .unwrap()
+                            .to_string(),
+                    )
+                } else {
+                    None
+                },
+            },
+        );
+
+        let (status_code, success) = if let Ok(success) = trace_ret {
+            (0, success)
+        } else {
+            (1, false)
+        };
+
+        let log = std::fs::read(work_dir_config.log_path()).expect("could not read log");
+
+        let state_dump = if success {
+            extract_state_dump(log.as_slice())
+        } else {
+            if !self.is_json_output {
+                // Ignore errors here, state extraction will most likely also fail later on.
+                println!("Recovery for crash image {} failed", &crash_img.hash);
+            }
+            b"FAILED"
+        };
+
+        let state_file_path = self.crash_image_state_path(&crash_img.hash, "state.txt");
+        std::fs::write(state_file_path.clone(), state_dump).expect("could not write state dump");
+
+        Ok((
+            state_file_path,
+            work_dir_config.trace_path().into(),
+            ExitStatus::from_raw(status_code),
+            success,
+        ))
     }
 
     /// Run recovery on the given crash image to obtain the accessed cache lines.
@@ -923,7 +1020,7 @@ impl GenericCrashImageGenerator {
     fn insert_crash_image(
         &mut self,
         fence_id: usize,
-        crash_image_type: CrashImageType,
+        crash_image_type: ImageType,
         pmem_mem: &mut X86PersistentMemory,
         nvme_device: &mut NvmeDevice,
         checkpoint_id: isize,
@@ -939,7 +1036,7 @@ impl GenericCrashImageGenerator {
                     self.last_pmem_hash = Some(hash);
                 }
                 let combohash = ComboCrashImageHash::new(Some(hash), self.last_nvme_hash);
-                let path = self.crash_image_path(&hash, CrashImageType::Pmem);
+                let path = self.crash_image_path(&hash, ImageType::Pmem);
                 match self.crash_images.entry(combohash) {
                     Entry::Vacant(e) => {
                         image.persist(&mut File::create(path)?)?;
@@ -960,7 +1057,7 @@ impl GenericCrashImageGenerator {
                     self.last_nvme_hash = Some(hash);
                 }
                 let combohash = ComboCrashImageHash::new(self.last_pmem_hash, Some(hash));
-                let path = self.crash_image_path(&hash, CrashImageType::Nvme);
+                let path = self.crash_image_path(&hash, ImageType::Nvme);
                 match self.crash_images.entry(combohash) {
                     Entry::Vacant(e) => {
                         // Todo: Adapt to NVMe file storage
@@ -978,7 +1075,7 @@ impl GenericCrashImageGenerator {
         }
 
         match crash_image_type {
-            CrashImageType::Pmem => {
+            ImageType::Pmem => {
                 if let CrashImageGenerator::FailurePointTree = self.generator_options.algorithm {
                     match callstack_option {
                         Some(callstack) => {
@@ -1099,7 +1196,7 @@ impl GenericCrashImageGenerator {
                     }
                 }
             }
-            CrashImageType::Nvme => {
+            ImageType::Nvme => {
                 let nothing_persisted_data = nvme_device.generate_nothing_persisted_data();
                 let (nothing_persisted_inserted, nothing_persisted_image) =
                     nvme_image_entry!(nothing_persisted_data.as_slice(), false);
@@ -1246,7 +1343,7 @@ impl GenericCrashImageGenerator {
                             if self.vm_config.vm.run_on_pmem {
                                 self.insert_crash_image(
                                     id,
-                                    CrashImageType::Pmem,
+                                    ImageType::Pmem,
                                     &mut replayer_pmem_mem.borrow_mut(),
                                     &mut replayer_nvme_device.borrow_mut(),
                                     last_hypercall_checkpoint,
@@ -1256,7 +1353,7 @@ impl GenericCrashImageGenerator {
                             if self.vm_config.vm.run_on_nvme {
                                 self.insert_crash_image(
                                     id,
-                                    CrashImageType::Nvme,
+                                    ImageType::Nvme,
                                     &mut replayer_pmem_mem.borrow_mut(),
                                     &mut replayer_nvme_device.borrow_mut(),
                                     last_hypercall_checkpoint,
@@ -1286,7 +1383,7 @@ impl GenericCrashImageGenerator {
                             {
                                 self.insert_crash_image(
                                     id,
-                                    CrashImageType::Pmem,
+                                    ImageType::Pmem,
                                     &mut replayer_pmem_mem.borrow_mut(),
                                     &mut replayer_nvme_device.borrow_mut(),
                                     last_hypercall_checkpoint,
@@ -1302,7 +1399,7 @@ impl GenericCrashImageGenerator {
                         {
                             self.insert_crash_image(
                                 id,
-                                CrashImageType::Pmem,
+                                ImageType::Pmem,
                                 &mut replayer_pmem_mem.borrow_mut(),
                                 &mut replayer_nvme_device.borrow_mut(),
                                 last_hypercall_checkpoint,
@@ -1332,7 +1429,7 @@ impl GenericCrashImageGenerator {
                         {
                             self.insert_crash_image(
                                 id,
-                                CrashImageType::Nvme,
+                                ImageType::Nvme,
                                 &mut replayer_pmem_mem.borrow_mut(),
                                 &mut replayer_nvme_device.borrow_mut(),
                                 last_hypercall_checkpoint,
@@ -1444,18 +1541,45 @@ impl GenericCrashImageGenerator {
         let mut states = HashMap::new();
         for (image_hash, image) in &self.crash_images {
             let tx = tx.clone();
-            let tmpimg = create_tmp_image(self.output_dir.join("img.qcow2"))?;
             let localguard = poolguard.clone();
             let permit = localguard.acquire_owned().await.unwrap();
-            let handle = self.run_state_extractor(image, tmpimg.path());
-            let tmp = image_hash.clone();
-            pool.spawn_ok(async move {
-                let out: Result<(SemanticState, Option<TempDir>)> =
-                    finish_state_extractor(handle, tmpimg);
 
-                tx.send((tmp, out)).expect("failed!");
-                drop(permit);
-            });
+            let tmp = image_hash.clone();
+
+            if self.qemu_tracer {
+                let (state_file_path, trace_path, status, success) =
+                    self.run_qemu_state_extractor(image)?;
+
+                if !success {
+                    self.failed_recovery_count += 1;
+                }
+
+                pool.spawn_ok(async move {
+                    let out: Result<(SemanticState, Option<TempDir>)> =
+                        finish_state_extractor(state_file_path, status, trace_path, None);
+
+                    tx.send((tmp, out)).expect("failed!");
+                    drop(permit);
+                });
+            } else {
+                let tmp_image = create_tmp_image(self.output_dir.join("img.qcow2"))?;
+                let (state_file_path, trace_path, child, covext_dir) =
+                    self.run_panda_state_extractor(image, tmp_image.path())?;
+
+                pool.spawn_ok(async move {
+                    let out: Result<(SemanticState, Option<TempDir>)> =
+                        finish_panda_state_extractor(
+                            state_file_path,
+                            trace_path,
+                            child,
+                            covext_dir,
+                            tmp_image,
+                        );
+
+                    tx.send((tmp, out)).expect("failed!");
+                    drop(permit);
+                });
+            };
         }
 
         for (image_hash, out) in rx.iter().take(self.crash_images.len()) {
@@ -1532,21 +1656,31 @@ fn create_tmp_image(from: PathBuf) -> Result<tempfile::NamedTempFile> {
     return Ok(to);
 }
 
-fn finish_state_extractor(
-    data: Result<(PathBuf, PathBuf, std::process::Child, Option<TempDir>)>,
-    tmpimg: tempfile::NamedTempFile,
+fn finish_panda_state_extractor(
+    state_file_path: PathBuf,
+    trace_path: PathBuf,
+    mut child: std::process::Child,
+    covext: Option<TempDir>,
+    tmp_image: NamedTempFile,
 ) -> Result<(SemanticState, Option<TempDir>)> {
-    let (cmd_output_path, trace_path, mut child, covext) = data?;
-
     let status = child.wait()?;
-    tmpimg.close()?;
+    tmp_image.close()?;
+
+    finish_state_extractor(state_file_path, status, trace_path, covext)
+}
+
+fn finish_state_extractor(
+    state_file_path: PathBuf,
+    status: ExitStatus,
+    trace_path: PathBuf,
+    covext: Option<TempDir>,
+) -> Result<(SemanticState, Option<TempDir>)> {
+    let hash = SemanticStateHash::new(blake3::hash(&std::fs::read(&state_file_path)?));
 
     if !status.success() {
         bail!("semantic state extraction failed with status {}", status);
     }
-    let mut hasher = blake3::Hasher::new();
-    std::io::copy(&mut File::open(&cmd_output_path)?, &mut hasher)
-        .context("could not read semantic state output file")?;
+
     let mut successful = false;
     for entry in trace::parse_trace_file_bin(BufReader::new(
         File::open(&trace_path).context("could not open trace output file")?,
@@ -1560,7 +1694,7 @@ fn finish_state_extractor(
     }
     Ok((
         SemanticState {
-            hash: SemanticStateHash::new(hasher.finalize()),
+            hash,
             successful,
             // note: creating an empty Vec does not allocate
             originating_images: Vec::new(),
