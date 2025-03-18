@@ -138,7 +138,7 @@ impl MemoryReplayer {
                                 mem.clwb((*address).try_into().unwrap());
                             }
                             PmemTraceEntry::Read { .. } => {}
-                            PmemTraceEntry::Wbinvd => {}
+                            PmemTraceEntry::Wbinvd { .. } => {}
                         }
                     } else {
                         panic!("Detected PMEM event in trace, but VM does not use PMEM");
@@ -1316,7 +1316,7 @@ impl GenericCrashImageGenerator {
                         pmem_current_writes = true;
                     }
                     PmemTraceEntry::Read { .. } => {}
-                    PmemTraceEntry::Wbinvd => {
+                    PmemTraceEntry::Wbinvd { .. } => {
                         if within_checkpoint_range(last_hypercall_checkpoint) {
                             panic!("wbinvd should not appear during normal test execution");
                         }

@@ -28,7 +28,7 @@ pub static vinter_trace_version: ffi::c_int = 1;
 
 #[derive(Debug)]
 enum UserdataMem {
-    ReadWrite { disas: String, nt: bool },
+    ReadWrite { nt: bool },
     Clflush { disas: String },
     Clflushopt { disas: String },
     Clwb { disas: String },
@@ -91,9 +91,11 @@ extern "C" fn my_vcpu_insn_exec_cb(_vcpu_index: ffi::c_uint, userdata: *mut ffi:
 
     // filtering happens in hook_insn
     match u {
-        UserdataExec::Wbinvd { .. } => {
+        UserdataExec::Wbinvd { disas } => {
             // *HAVE_WRITES.lock().unwrap() = true;
-            send_msg(TraceMessage::Pmem(PmemTraceEntry::Wbinvd));
+            send_msg(TraceMessage::Pmem(PmemTraceEntry::Wbinvd {
+                mnemonic: disas.to_string(),
+            }));
         }
         UserdataExec::Fence { disas } => {
             // let mut have_writes = HAVE_WRITES.lock().unwrap();
@@ -203,7 +205,6 @@ extern "C" fn my_vcpu_mem_cb(
             }));
         }
         UserdataMem::ReadWrite {
-            disas: _,
             nt: is_nt,
         } => {
             let is_store = unsafe { qp::qemu_plugin_mem_is_store(info) };
@@ -271,18 +272,18 @@ fn hook_insn(insn: *mut qp::QemuPluginInsn) {
     let mut decoder = Decoder::new(64, data, DecoderOptions::NONE);
     let decoded_insn = decoder.decode();
     if decoded_insn.is_invalid() {
-        if cfg!(vinter_trace_insn_invalid = "panic") {
-            panic!("invalid instruction: {:02x?}", data);
-        } else if cfg!(vinter_trace_insn_invalid = "print") {
-            println!("vinter_plugin: invalid instruction: {:02x?}", data);
-            // NOTE: this leaks memory
-            let qemu_disas = unsafe {
-                ffi::CStr::from_ptr(qp::qemu_plugin_insn_disas(insn))
-                    .to_str()
-                    .unwrap()
-            };
-            println!("vinter_plugin:  {}", qemu_disas);
-        }
+        // if cfg!(vinter_trace_insn_invalid = "panic") {
+        //     panic!("invalid instruction: {:02x?}", data);
+        // } else if cfg!(vinter_trace_insn_invalid = "print") {
+        //     println!("vinter_plugin: invalid instruction: {:02x?}", data);
+        //     // NOTE: this leaks memory
+        //     let qemu_disas = unsafe {
+        //         ffi::CStr::from_ptr(qp::qemu_plugin_insn_disas(insn))
+        //             .to_str()
+        //             .unwrap()
+        //     };
+        //     println!("vinter_plugin:  {}", qemu_disas);
+        // }
         return;
     }
     let disas = decoded_insn.to_string();
@@ -341,9 +342,9 @@ fn hook_insn(insn: *mut qp::QemuPluginInsn) {
         | Mnemonic::Movntq
         | Mnemonic::Movntsd
         | Mnemonic::Movntss => {
-            trace_rw.then(|| Box::new(UserdataMem::ReadWrite { disas, nt: true }))
+            trace_rw.then(|| Box::new(UserdataMem::ReadWrite { nt: true }))
         }
-        _ => trace_rw.then(|| Box::new(UserdataMem::ReadWrite { disas, nt: false })),
+        _ => trace_rw.then(|| Box::new(UserdataMem::ReadWrite { nt: false })),
     };
 
     if let Some(mut mem_udat) = maybe_mem_udat {
@@ -661,11 +662,10 @@ pub extern "C" fn vinter_trace_pci_nvme_enqueue_req_completion(
 }
 
 #[no_mangle]
-pub extern "C" fn vinter_trace_dma_blk_read(dbs: *const ffi::c_void, offset: i64, bytes: i64) {
+pub extern "C" fn vinter_trace_dma_blk_read(dbs: *const ffi::c_void, _offset: i64, bytes: i64) {
     if should_trace(TraceOption::NvmeRead) {
         send_msg(TraceMessage::DmaBlkRead {
             dbs: dbs as u64,
-            offset,
             length: bytes,
         });
     }
@@ -674,7 +674,7 @@ pub extern "C" fn vinter_trace_dma_blk_read(dbs: *const ffi::c_void, offset: i64
 #[no_mangle]
 pub extern "C" fn vinter_trace_dma_blk_write(
     dbs: *const ffi::c_void,
-    offset: i64,
+    _offset: i64,
     bytes: i64,
     buf: *const ffi::c_void,
 ) {
@@ -687,7 +687,6 @@ pub extern "C" fn vinter_trace_dma_blk_write(
         }
         send_msg(TraceMessage::DmaBlkWrite {
             dbs: dbs as u64,
-            offset,
             length: bytes,
             data,
         });

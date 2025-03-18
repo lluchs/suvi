@@ -23,12 +23,10 @@ pub enum TraceMessage {
     },
     DmaBlkRead {
         dbs: u64,
-        offset: i64,
         length: i64,
     },
     DmaBlkWrite {
         dbs: u64,
-        offset: i64,
         length: i64,
         data: Vec<u8>,
     },
@@ -57,13 +55,13 @@ struct TraceQueue<W: Write> {
 }
 
 fn write_entry<W: Write>(entry: TraceEntry, dst: &mut W) {
-    if cfg!(vinter_trace_debug = "entry") {
-        println!("{:?}", entry);
-    } else {
+    // if cfg!(vinter_trace_debug = "entry") {
+    //     println!("{:?}", entry);
+    // } else {
         entry
             .encode_into_std_write(dst)
             .expect("failed encoding trace entry");
-    }
+    // }
 }
 
 impl<W: Write> TraceQueue<W> {
@@ -146,7 +144,6 @@ impl<W: Write> TraceQueue<W> {
             }
             TraceMessage::DmaBlkRead {
                 dbs,
-                offset: _,
                 length,
             } => {
                 if let Some(info) = self.consolidate.iter().find(|x| x.dbs == dbs) {
@@ -167,7 +164,6 @@ impl<W: Write> TraceQueue<W> {
             }
             TraceMessage::DmaBlkWrite {
                 dbs,
-                offset: _,
                 length,
                 data,
             } => {
@@ -226,11 +222,11 @@ pub fn writer_main<W: Write>(
         select! {
             recv(trace_recv) -> msg => {
                 let msg = msg.unwrap();
-                if cfg!(vinter_trace_debug = "message") {
-                    println!("{:?}", msg);
-                } else {
+                // if cfg!(vinter_trace_debug = "message") {
+                //     println!("{:?}", msg);
+                // } else {
                     q.insert(msg);
-                }
+                // }
             }
             recv(done_recv) -> _ => {
                 println!("vinter_plugin: writer thread shut down");

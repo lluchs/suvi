@@ -383,9 +383,9 @@ impl TraceAnalyzer {
                                     have_fenced_instr = true;
                                 }
                             }
-                            PmemTraceEntry::Wbinvd => {
+                            PmemTraceEntry::Wbinvd { mnemonic } => {
                                 if trace_filter.wbinvd {
-                                    print_trace_line(id, "Flush (Wbinvd)", None, None);
+                                    print_trace_line(id, "Flush (Wbinvd)", None, Some(&mnemonic));
                                 }
                             }
                             PmemTraceEntry::Read {
@@ -632,7 +632,7 @@ impl TraceAnalyzer {
                         }
                     }
                     PmemTraceEntry::Read { .. } => {}
-                    PmemTraceEntry::Wbinvd => todo!(),
+                    PmemTraceEntry::Wbinvd { .. } => todo!(),
                 },
                 TraceEntry::Nvme { .. } => {
                     bail!("NVMe event not implemented: {:?}", entry);

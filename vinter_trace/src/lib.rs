@@ -291,7 +291,7 @@ impl BeginWhere {
                 PmemTraceEntry::Clflush { .. }
                 | PmemTraceEntry::Clflushopt { .. }
                 | PmemTraceEntry::Clwb { .. }
-                | PmemTraceEntry::Wbinvd => {
+                | PmemTraceEntry::Wbinvd { .. } => {
                     if self.flush {
                         self.enable_all();
                     }
@@ -569,7 +569,7 @@ fn init() -> Result<TracerState> {
                                 mnemonic,
                                 metadata: metadata(cpu_state, metadata_what),
                             },
-                            Mnemonic::Wbinvd => PmemTraceEntry::Wbinvd, // wbinvd does not have an address, assume everything else works
+                            Mnemonic::Wbinvd => PmemTraceEntry::Wbinvd { mnemonic }, // wbinvd does not have an address, assume everything else works
                             _ => unreachable!(),
                         },
                     })

@@ -51,7 +51,9 @@ pub enum PmemTraceEntry {
         size: usize,
         content: Vec<u8>,
     },
-    Wbinvd,
+    Wbinvd {
+        mnemonic: String,
+    },
 }
 
 #[derive(Clone, Debug, Decode, Encode, Serialize, Deserialize)]
@@ -121,7 +123,7 @@ impl TraceEntry {
                 PmemTraceEntry::Clflushopt { .. } => IDTraceEntry::Clflushopt { id: *id },
                 PmemTraceEntry::Clwb { .. } => IDTraceEntry::Clwb { id: *id },
                 PmemTraceEntry::Read { .. } => IDTraceEntry::Read { id: *id },
-                PmemTraceEntry::Wbinvd => IDTraceEntry::Wbinvd,
+                PmemTraceEntry::Wbinvd { .. } => IDTraceEntry::Wbinvd,
             },
             TraceEntry::Nvme { id, event } => match event {
                 NvmeTraceEntry::Read { .. } => IDTraceEntry::Read { id: *id },
