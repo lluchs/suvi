@@ -49,6 +49,14 @@ stdenv.mkDerivation rec {
     runHook preConfigure
 
     make defconfig
+    make -j$(nproc) prepare
+
+    kernel=$PWD
+    pushd ../zfs
+    sh ./autogen.sh
+    ./configure --enable-linux-builtin --enable-debug --with-linux="$kernel"
+    sh ./copy-builtin "$kernel"
+    popd
 
     # Enable ZFS and additional dependencies.
     cat >>".config" <<EOF
@@ -91,15 +99,6 @@ stdenv.mkDerivation rec {
     CONFIG_DYNAMIC_DEBUG=y
     EOF
     
-    make -j$(nproc) prepare
-
-    kernel=$PWD
-    pushd ../zfs
-    sh ./autogen.sh
-    ./configure --enable-linux-builtin --enable-debug --with-linux="$kernel"
-    sh ./copy-builtin "$kernel"
-    popd
-
     # Disable modules.
     sed -i 's/CONFIG_MODULES=y/CONFIG_MODULES=n/' .config
 

@@ -17,7 +17,8 @@ stdenv.mkDerivation {
 
     substituteInPlace *.yaml \
       --replace-fail ../initramfs "${initramfs}" \
-      ${lib.concatStringsSep " " (lib.attrValues (lib.mapAttrs (name: kernel: "--replace-quiet ../linux/${name}_build ${kernel}") kernels))}
+      ${lib.concatStringsSep " " (lib.attrValues (lib.mapAttrs (name: kernel: "--replace-quiet ../linux/${name}_build ${kernel}") kernels))} \
+      --replace-quiet ../zil-pmem/linux_build "${kernels.zilpmem}"
 
     runHook postBuild
   '';

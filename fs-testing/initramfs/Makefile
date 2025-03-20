@@ -1,6 +1,7 @@
 
 HYPERCALL ?= ../../vinter_trace/hypercall/hypercall
 FS_DUMP ?= ../fs-dump/target/x86_64-unknown-linux-musl/release/fs-dump
+ZFS ?= ../zil-pmem/initramfs_zfs/bin
 INITRAMFS_DEPS := \
 	create-initramfs.sh \
 	busybox \
@@ -37,8 +38,14 @@ initramfs_mainline.cpio.gz: $(INITRAMFS_DEPS)
 	./copy-binary.sh `which xfs_repair` initramfs_mainline
 	./create-initramfs.sh initramfs_mainline > $@
 
-initramfs_zilpmem.cpio.gz: $(INITRAMFS_DEPS) ../zil-pmem/initramfs_zfs
-	./create-initramfs.sh ../zil-pmem/initramfs_zfs > $@
+initramfs_zilpmem.cpio.gz: $(INITRAMFS_DEPS)
+	rm -rf initramfs_zilpmem
+	mkdir -p initramfs_zilpmem/{bin,lib,init.d}
+	ln -s lib initramfs_zilpmem/lib64
+	echo "export LD_LIBRARY_PATH=/lib" > initramfs_zilpmem/init.d/zfs_path
+	./copy-binary.sh $(ZFS)/mount.zfs initramfs_zilpmem
+	./copy-binary.sh $(ZFS)/zpool initramfs_zilpmem
+	./create-initramfs.sh initramfs_zilpmem > $@
 
 busybox:
 	curl -o $@ https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox
