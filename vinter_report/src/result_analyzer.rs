@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use vinter_common::{
-    CrashImage, CrashImageHash, CrashMetadata, CrashPersistenceType, HeuristicState, IncludeNT,
-    SemanticState, SemanticStateHash, config::Test,
+    config::Test, CrashImage, CrashImageHash, CrashMetadata, CrashPersistenceType, HeuristicState,
+    IncludeNT, SemanticState, SemanticStateHash,
 };
 
 fn diff(file1: &Path, file2: &Path) {
@@ -298,13 +298,10 @@ impl ResultAnalyzer {
                         state_has_fully_persisted.insert(state.hash.clone());
                     }
                     let checkpoint_id = crash.checkpoint_id;
-                    let mut statevec = if let Some(s) = checkpoint_states.get(&checkpoint_id) {
-                        s.clone()
-                    } else {
-                        BTreeSet::new()
-                    };
-                    statevec.insert(state.hash.clone());
-                    checkpoint_states.insert(checkpoint_id, statevec);
+                    checkpoint_states
+                        .entry(checkpoint_id)
+                        .or_default()
+                        .insert(state.hash.clone());
 
                     if checkpoint_first_fence
                         .get(&checkpoint_id)
@@ -321,47 +318,40 @@ impl ResultAnalyzer {
                             },
                         );
                     }
-                    if checkpoint_first_fence.get(&checkpoint_id).unwrap().fence_id
-                        == crash.fence_id
-                    {
-                        let mut cp_fence =
-                            checkpoint_first_fence.get(&checkpoint_id).unwrap().clone();
+                    let cp_fence = checkpoint_first_fence.get_mut(&checkpoint_id).unwrap();
+                    if cp_fence.fence_id == crash.fence_id {
                         cp_fence.states.insert(state.hash.clone());
 
                         if let CrashPersistenceType::FullyPersisted { .. } = crash.persistence_type
                         {
                             cp_fence.originating_images.insert(image_hash.clone());
                         }
-
-                        checkpoint_first_fence.insert(checkpoint_id, cp_fence);
                     }
                 }
             }
         }
 
-        for (checkpoint_id, item) in checkpoint_first_fence.clone() {
+        for (&_checkpoint_id, item) in &mut checkpoint_first_fence {
             let mut additional_images: Vec<CrashImageHash> = Vec::new();
-            let mut new_item = item.clone();
             let mut new_dirty_lines: Vec<usize> = Vec::new();
 
-            for image_name in item.originating_images {
+            for image_name in &item.originating_images {
                 let mut heuristic_fences: Vec<usize> = Vec::new();
 
-                for crash in self
+                for crash in &self
                     .crash_images
                     .get(&image_name)
                     .unwrap()
                     .originating_crashes
-                    .clone()
                 {
                     if let CrashPersistenceType::FullyPersisted {
                         persisted_lines, ..
-                    } = crash.persistence_type
+                    } = &crash.persistence_type
                     {
                         if crash.fence_id == item.fence_id {
                             new_dirty_lines = persisted_lines.clone();
-                            for line in persisted_lines {
-                                new_item.dirty_lines.insert(line);
+                            for &line in persisted_lines {
+                                item.dirty_lines.insert(line);
                             }
                         }
                         heuristic_fences.push(crash.fence_id);
@@ -372,18 +362,17 @@ impl ResultAnalyzer {
                 } = &self.crash_images.get(&image_name).unwrap().heuristic
                 {
                     for heuristic_image_name in heuristic_images {
-                        for crash in self
+                        for crash in &self
                             .crash_images
                             .get(heuristic_image_name)
                             .unwrap()
                             .originating_crashes
-                            .clone()
                         {
                             if heuristic_fences.contains(&crash.fence_id) {
                                 if let CrashPersistenceType::StrictSubsetPersisted {
                                     dirty_lines,
                                     ..
-                                } = crash.persistence_type
+                                } = &crash.persistence_type
                                 {
                                     let new_dirty_line_set: HashSet<_> =
                                         new_dirty_lines.iter().copied().collect();
@@ -401,18 +390,17 @@ impl ResultAnalyzer {
             }
 
             for (name, state) in &self.semantic_states {
-                if new_item.states.contains(&name) {
+                if item.states.contains(&name) {
                     continue;
                 }
 
                 for image_name in &state.originating_images {
                     if additional_images.contains(&image_name) {
-                        new_item.states.insert(name.clone());
+                        item.states.insert(name.clone());
                         break;
                     }
                 }
             }
-            checkpoint_first_fence.insert(checkpoint_id, new_item);
         }
 
         macro_rules! format_state {
