@@ -725,7 +725,11 @@ impl GenericCrashImageGenerator {
         hash: &CrashImageHash,
         mem: &X86PersistentMemory,
     ) -> Result<AccessedMemory> {
-        let trace_path = self.trace_recovery(hash).context("recovery trace failed")?;
+        let trace_path = self.recovery_trace_path(hash);
+        // We might have already traced this image.
+        if !trace_path.exists() {
+            self.trace_recovery(hash).context("recovery trace failed")?;
+        }
         let trace_file = File::open(trace_path).context("could not open recovery trace file")?;
         let (success, accessed) = AccessedMemory::from_trace(BufReader::new(trace_file))?;
         if !success {
@@ -735,12 +739,21 @@ impl GenericCrashImageGenerator {
             }
             self.failed_recovery_count += 1;
         }
-        // unwrap: will never panic since we inserted the image above.
-        self.crash_images.get_mut(hash).unwrap().heuristic = HeuristicState::HeuristicApplied {
-            heuristic_images: Vec::new(),
-            modified_lines: mem.dirty_lines.len(),
-            read_lines: accessed.lines().len(),
-        };
+        self.crash_images
+            .entry(*hash)
+            .and_modify(|img| match &mut img.heuristic {
+                HeuristicState::NotConsidered => {
+                    img.heuristic = HeuristicState::HeuristicApplied {
+                        heuristic_images: Vec::new(),
+                        fences: vec![trace_id],
+                        read_lines: accessed.lines().len(),
+                    };
+                }
+                HeuristicState::HeuristicApplied { fences, .. } => {
+                    fences.push(trace_id);
+                }
+                _ => {}
+            });
 
         // Include the results from the previous heuristic run to prevent cases where lines were deleted.
         let result = if let Some(last) = self.last_reads_heuristic.take() {
@@ -854,64 +867,74 @@ impl GenericCrashImageGenerator {
         });
         let fully_persisted_img_hash = fully_persisted_img.hash;
 
-        match self.generator_options.algorithm {
+        // 3. with subsets chosen randomly or by heuristic
+        let do_subsets = match self.generator_options.algorithm {
             CrashImageGenerator::Heuristic | CrashImageGenerator::None => {
-                // 3. with subsets chosen randomly or by heuristic
-                if let HeuristicState::NotConsidered = fully_persisted_img.heuristic {
-                    let include_lines =
-                        if let CrashImageGenerator::Heuristic = self.generator_options.algorithm {
-                            self.reads_heuristic(fence_id, &fully_persisted_img_hash, mem)?
-                        } else {
-                            // Without heuristic, consider all modified lines.
-                            fully_persisted_img.heuristic = HeuristicState::AllConsidered {
-                                modified_lines: mem.dirty_lines.len(),
-                            };
-                            AccessedMemory::from_lines(mem.dirty_lines.keys().copied())
-                        };
-                    // Do we have any unpersisted reads?
-                    if !include_lines.is_empty() {
-                        let mut heuristic_images = Vec::new();
-                        // Clone and write back rng to avoid double borrow.
-                        let mut rng = self.rng.clone();
-                        {
-                            let yield_image = |image: &MemoryImageMmap,
-                                               persistence_types: Vec<CrashPersistenceType>|
-                             -> Result<()> {
-                                let entry = image_entry!(image);
-                                for persistence_type in persistence_types {
-                                    entry.originating_crashes.push(CrashMetadata {
-                                        fence_id,
-                                        persistence_type,
-                                        checkpoint_id,
-                                    });
-                                }
-                                heuristic_images.push(entry.hash);
-                                Ok(())
-                            };
-                            mem.generate_crash_images(
-                                fence_id,
-                                include_lines,
-                                &mut rng,
-                                yield_image,
-                            )?;
-                        }
-                        self.rng = rng;
-                        if let HeuristicState::HeuristicApplied {
-                            heuristic_images: imgs,
-                            ..
-                        } = &mut self
-                            .crash_images
-                            .get_mut(&fully_persisted_img_hash)
-                            .unwrap()
-                            .heuristic
-                        {
-                            std::mem::swap(&mut heuristic_images, imgs);
-                        }
+                match fully_persisted_img.heuristic {
+                    HeuristicState::NotConsidered => true,
+                    HeuristicState::HeuristicApplied { .. } | HeuristicState::AllConsidered => {
+                        // Create new subsets if we have modified lines that have not been modified when this image was discovered before.
+                        let dirty_lines_set: HashSet<usize> =
+                            mem.dirty_lines.keys().copied().collect();
+                        !fully_persisted_img.originating_crashes.iter().any(|crash| {
+                            match &crash.persistence_type {
+                                CrashPersistenceType::FullyPersisted {
+                                    persisted_lines, ..
+                                } => dirty_lines_set
+                                    .is_subset(&persisted_lines.iter().copied().collect()),
+                                _ => false,
+                            }
+                        })
                     }
                 }
             }
             // Failure Point Tree handling has been done before, so there's nothing to do here
-            _ => (),
+            _ => false,
+        };
+        if do_subsets {
+            let include_lines =
+                if let CrashImageGenerator::Heuristic = self.generator_options.algorithm {
+                    self.reads_heuristic(fence_id, &fully_persisted_img_hash, mem)?
+                } else {
+                    // Without heuristic, consider all modified lines.
+                    fully_persisted_img.heuristic = HeuristicState::AllConsidered;
+                    AccessedMemory::from_lines(mem.dirty_lines.keys().copied())
+                };
+            // Do we have any unpersisted reads?
+            if !include_lines.is_empty() {
+                let mut heuristic_images = Vec::new();
+                // Clone and write back rng to avoid double borrow.
+                let mut rng = self.rng.clone();
+                {
+                    let yield_image = |image: &MemoryImageMmap,
+                                       persistence_types: Vec<CrashPersistenceType>|
+                     -> Result<()> {
+                        let entry = image_entry!(image);
+                        for persistence_type in persistence_types {
+                            entry.originating_crashes.push(CrashMetadata {
+                                fence_id,
+                                persistence_type,
+                                checkpoint_id,
+                            });
+                        }
+                        heuristic_images.push(entry.hash);
+                        Ok(())
+                    };
+                    mem.generate_crash_images(fence_id, include_lines, &mut rng, yield_image)?;
+                }
+                self.rng = rng;
+                if let HeuristicState::HeuristicApplied {
+                    heuristic_images: imgs,
+                    ..
+                } = &mut self
+                    .crash_images
+                    .get_mut(&fully_persisted_img_hash)
+                    .unwrap()
+                    .heuristic
+                {
+                    std::mem::swap(&mut heuristic_images, imgs);
+                }
+            }
         }
         Ok(())
     }

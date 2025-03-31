@@ -195,12 +195,15 @@ pub enum HeuristicState {
     NotConsidered,
     /// Yes, we applied the heuristic and traced the post-recovery code.
     HeuristicApplied {
+        /// Images resulting from subsets of this image.
         heuristic_images: Vec<CrashImageHash>,
-        modified_lines: usize,
+        /// Fences where subsets were generated.
+        fences: Vec<usize>,
+        /// How many lines were read in this image?
         read_lines: usize,
     },
     /// Heuristic was disabled, we used a subset of all modified lines.
-    AllConsidered { modified_lines: usize },
+    AllConsidered,
 }
 
 /// Describes a crash image and all CrashMetadata that have been discovered to lead to this crash image.
