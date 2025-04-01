@@ -902,7 +902,7 @@ impl GenericCrashImageGenerator {
                 };
             // Do we have any unpersisted reads?
             if !include_lines.is_empty() {
-                let mut heuristic_images = Vec::new();
+                let mut heuristic_images = HashSet::new();
                 // Clone and write back rng to avoid double borrow.
                 let mut rng = self.rng.clone();
                 {
@@ -917,7 +917,7 @@ impl GenericCrashImageGenerator {
                                 checkpoint_id,
                             });
                         }
-                        heuristic_images.push(entry.hash);
+                        heuristic_images.insert(entry.hash);
                         Ok(())
                     };
                     mem.generate_crash_images(fence_id, include_lines, &mut rng, yield_image)?;
@@ -932,7 +932,10 @@ impl GenericCrashImageGenerator {
                     .unwrap()
                     .heuristic
                 {
-                    std::mem::swap(&mut heuristic_images, imgs);
+                    *imgs = HashSet::from_iter(imgs.iter().copied())
+                        .union(&heuristic_images)
+                        .copied()
+                        .collect();
                 }
             }
         }
