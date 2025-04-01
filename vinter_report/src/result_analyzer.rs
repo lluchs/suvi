@@ -274,10 +274,14 @@ impl ResultAnalyzer {
     pub fn analyze_checkpoints(&self, diff: bool, verbose: bool) -> Result<()> {
         let (checkpoint_start, checkpoint_end) = self.test.checkpoint_range.unwrap();
 
+        // Which states were discovered from checkpoint <key> to <key+1>?
         let mut checkpoint_states: HashMap<isize, BTreeSet<SemanticStateHash>> = HashMap::new();
+        // Holds the first fence after each checkpoint.
         let mut checkpoint_first_fence: HashMap<isize, CheckpointFence> = HashMap::new();
+        // Does this state have a originating crash where all lines were fully persisted?
         let mut state_has_fully_persisted: HashSet<SemanticStateHash> = HashSet::new();
 
+        // Populate the maps and sets above.
         for state in &self.sorted_states {
             if !state.successful {
                 println!(
@@ -303,6 +307,7 @@ impl ResultAnalyzer {
                         .or_default()
                         .insert(state.hash.clone());
 
+                    // Is this fence earlier than the previous earliest fence (if any)?
                     if checkpoint_first_fence
                         .get(&checkpoint_id)
                         .map(|s| s.fence_id > crash.fence_id)
@@ -318,6 +323,7 @@ impl ResultAnalyzer {
                             },
                         );
                     }
+                    // Track all states and fully persisted images that originate from this checkpoint's first fence.
                     let cp_fence = checkpoint_first_fence.get_mut(&checkpoint_id).unwrap();
                     if cp_fence.fence_id == crash.fence_id {
                         cp_fence.states.insert(state.hash.clone());
@@ -331,16 +337,19 @@ impl ResultAnalyzer {
             }
         }
 
+        // Find additional images and states that were discovered by the heuristic for the situation at the checkpoint.
+        // The heuristic is only triggered once (TODO: for what criteria?), which usually happened before the checkpoint.
+        // We therefore need to look at all images to discover the first time a particular image showed up.
         for (&_checkpoint_id, item) in &mut checkpoint_first_fence {
             let mut additional_images: Vec<CrashImageHash> = Vec::new();
             let mut new_dirty_lines: Vec<usize> = Vec::new();
 
-            for image_name in &item.originating_images {
+            for image_hash in &item.originating_images {
                 let mut heuristic_fences: Vec<usize> = Vec::new();
 
                 for crash in &self
                     .crash_images
-                    .get(&image_name)
+                    .get(&image_hash)
                     .unwrap()
                     .originating_crashes
                 {
@@ -359,12 +368,12 @@ impl ResultAnalyzer {
                 }
                 if let HeuristicState::HeuristicApplied {
                     heuristic_images, ..
-                } = &self.crash_images.get(&image_name).unwrap().heuristic
+                } = &self.crash_images.get(&image_hash).unwrap().heuristic
                 {
-                    for heuristic_image_name in heuristic_images {
+                    for heuristic_image_hash in heuristic_images {
                         for crash in &self
                             .crash_images
-                            .get(heuristic_image_name)
+                            .get(heuristic_image_hash)
                             .unwrap()
                             .originating_crashes
                         {
@@ -380,7 +389,7 @@ impl ResultAnalyzer {
                                         .iter()
                                         .all(|item| new_dirty_line_set.contains(item))
                                     {
-                                        additional_images.push(*heuristic_image_name);
+                                        additional_images.push(*heuristic_image_hash);
                                     }
                                 }
                             }
@@ -389,14 +398,14 @@ impl ResultAnalyzer {
                 }
             }
 
-            for (name, state) in &self.semantic_states {
-                if item.states.contains(&name) {
+            for (state_hash, state) in &self.semantic_states {
+                if item.states.contains(&state_hash) {
                     continue;
                 }
 
-                for image_name in &state.originating_images {
-                    if additional_images.contains(&image_name) {
-                        item.states.insert(name.clone());
+                for image_hash in &state.originating_images {
+                    if additional_images.contains(image_hash) {
+                        item.states.insert(state_hash.clone());
                         break;
                     }
                 }
