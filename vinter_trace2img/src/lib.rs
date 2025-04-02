@@ -869,27 +869,9 @@ impl GenericCrashImageGenerator {
 
         // 3. with subsets chosen randomly or by heuristic
         let do_subsets = match self.generator_options.algorithm {
-            CrashImageGenerator::Heuristic | CrashImageGenerator::None => {
-                match fully_persisted_img.heuristic {
-                    HeuristicState::NotConsidered => true,
-                    HeuristicState::HeuristicApplied { .. } | HeuristicState::AllConsidered => {
-                        // Create new subsets if we have modified lines that have not been modified when this image was discovered before.
-                        let dirty_lines_set: HashSet<usize> =
-                            mem.dirty_lines.keys().copied().collect();
-                        !fully_persisted_img.originating_crashes.iter().any(|crash| {
-                            match &crash.persistence_type {
-                                CrashPersistenceType::FullyPersisted {
-                                    persisted_lines, ..
-                                } => dirty_lines_set
-                                    .is_subset(&persisted_lines.iter().copied().collect()),
-                                _ => false,
-                            }
-                        })
-                    }
-                }
-            }
+            CrashImageGenerator::Heuristic | CrashImageGenerator::None => true,
             // Failure Point Tree handling has been done before, so there's nothing to do here
-            _ => false,
+            CrashImageGenerator::FailurePointTree => false,
         };
         if do_subsets {
             let include_lines =
