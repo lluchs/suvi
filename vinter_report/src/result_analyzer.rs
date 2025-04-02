@@ -328,85 +328,15 @@ impl ResultAnalyzer {
                     if cp_fence.fence_id == crash.fence_id {
                         cp_fence.states.insert(state.hash.clone());
 
-                        if let CrashPersistenceType::FullyPersisted { .. } = crash.persistence_type
+                        if let CrashPersistenceType::FullyPersisted {
+                            persisted_lines, ..
+                        } = &crash.persistence_type
                         {
                             cp_fence.originating_images.insert(image_hash.clone());
-                        }
-                    }
-                }
-            }
-        }
-
-        // Find additional images and states that were discovered by the heuristic for the situation at the checkpoint.
-        // The heuristic is only triggered once (TODO: for what criteria?), which usually happened before the checkpoint.
-        // We therefore need to look at all images to discover the first time a particular image showed up.
-        for (&_checkpoint_id, item) in &mut checkpoint_first_fence {
-            let mut additional_images: Vec<CrashImageHash> = Vec::new();
-            let mut new_dirty_lines: Vec<usize> = Vec::new();
-
-            for image_hash in &item.originating_images {
-                let mut heuristic_fences: Vec<usize> = Vec::new();
-
-                for crash in &self
-                    .crash_images
-                    .get(&image_hash)
-                    .unwrap()
-                    .originating_crashes
-                {
-                    if let CrashPersistenceType::FullyPersisted {
-                        persisted_lines, ..
-                    } = &crash.persistence_type
-                    {
-                        if crash.fence_id == item.fence_id {
-                            new_dirty_lines = persisted_lines.clone();
                             for &line in persisted_lines {
-                                item.dirty_lines.insert(line);
+                                cp_fence.dirty_lines.insert(line);
                             }
                         }
-                        heuristic_fences.push(crash.fence_id);
-                    }
-                }
-                if let HeuristicState::HeuristicApplied {
-                    heuristic_images, ..
-                } = &self.crash_images.get(&image_hash).unwrap().heuristic
-                {
-                    for heuristic_image_hash in heuristic_images {
-                        for crash in &self
-                            .crash_images
-                            .get(heuristic_image_hash)
-                            .unwrap()
-                            .originating_crashes
-                        {
-                            if heuristic_fences.contains(&crash.fence_id) {
-                                if let CrashPersistenceType::StrictSubsetPersisted {
-                                    dirty_lines,
-                                    ..
-                                } = &crash.persistence_type
-                                {
-                                    let new_dirty_line_set: HashSet<_> =
-                                        new_dirty_lines.iter().copied().collect();
-                                    if dirty_lines
-                                        .iter()
-                                        .all(|item| new_dirty_line_set.contains(item))
-                                    {
-                                        additional_images.push(*heuristic_image_hash);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            for (state_hash, state) in &self.semantic_states {
-                if item.states.contains(&state_hash) {
-                    continue;
-                }
-
-                for image_hash in &state.originating_images {
-                    if additional_images.contains(image_hash) {
-                        item.states.insert(state_hash.clone());
-                        break;
                     }
                 }
             }
@@ -457,7 +387,6 @@ impl ResultAnalyzer {
                         .fence_id
                 );
             }
-            // TODO: Also add heuristic-based initial states here
             print!("{} states: ", modded_states.len());
             for state in modded_states.clone() {
                 format_state!(&state);
@@ -495,7 +424,6 @@ impl ResultAnalyzer {
                     self.format_state_hash(cp.states.first().unwrap()).green()
                 );
             }
-            // TODO: Does this match our definition of atomic?
             if modded_states.len() <= 2 {
                 if final_state_count > 1 {
                     println!("{}", "(atomic)".yellow());
