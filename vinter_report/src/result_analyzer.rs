@@ -51,7 +51,6 @@ fn print_diffs_consecutive(mut files: impl Iterator<Item = PathBuf>) {
 struct CheckpointFence {
     fence_id: usize,
     states: BTreeSet<SemanticStateHash>,
-    originating_images: BTreeSet<CrashImageHash>,
     dirty_lines: BTreeSet<usize>,
 }
 
@@ -318,7 +317,6 @@ impl ResultAnalyzer {
                             CheckpointFence {
                                 fence_id: crash.fence_id,
                                 states: BTreeSet::new(),
-                                originating_images: BTreeSet::new(),
                                 dirty_lines: BTreeSet::new(),
                             },
                         );
@@ -332,7 +330,6 @@ impl ResultAnalyzer {
                             persisted_lines, ..
                         } = &crash.persistence_type
                         {
-                            cp_fence.originating_images.insert(image_hash.clone());
                             for &line in persisted_lines {
                                 cp_fence.dirty_lines.insert(line);
                             }
