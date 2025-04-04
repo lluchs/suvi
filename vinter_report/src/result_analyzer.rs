@@ -3,14 +3,14 @@ use colored::Colorize;
 use itertools::Itertools;
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use vinter_common::{
-    config::Test, CrashImage, CrashImageHash, CrashMetadata, CrashPersistenceType, HeuristicState,
-    IncludeNT, SemanticState, SemanticStateHash,
+    config::Test, CrashImage, CrashImageHash, CrashMetadata, CrashPersistenceType, IncludeNT,
+    SemanticState, SemanticStateHash,
 };
 
 fn diff(file1: &Path, file2: &Path) {
@@ -274,7 +274,7 @@ impl ResultAnalyzer {
         let (checkpoint_start, checkpoint_end) = self.test.checkpoint_range.unwrap();
 
         // Which states were discovered from checkpoint <key> to <key+1>?
-        let mut checkpoint_states: HashMap<isize, BTreeSet<SemanticStateHash>> = HashMap::new();
+        let mut checkpoint_states: BTreeMap<isize, BTreeSet<SemanticStateHash>> = BTreeMap::new();
         // Holds the first fence after each checkpoint.
         let mut checkpoint_first_fence: HashMap<isize, CheckpointFence> = HashMap::new();
         // Does this state have a originating crash where all lines were fully persisted?
@@ -342,9 +342,9 @@ impl ResultAnalyzer {
         macro_rules! format_state {
             ($state_hash:expr) => {
                 if state_has_fully_persisted.contains($state_hash) {
-                    print!("{}", self.format_state_hash($state_hash).green());
+                    self.format_state_hash($state_hash).green()
                 } else {
-                    print!("{}", self.format_state_hash($state_hash).magenta());
+                    self.format_state_hash($state_hash).magenta()
                 }
             };
         }
@@ -354,8 +354,8 @@ impl ResultAnalyzer {
                 continue;
             }
 
-            let cp = if let Some(cp) = checkpoint_first_fence.get(&(checkpoint + 1)) {
-                cp.clone()
+            let next_fence = if let Some(cp) = checkpoint_first_fence.get(&(checkpoint + 1)) {
+                cp
             } else {
                 println!(
                     "{}",
@@ -364,14 +364,20 @@ impl ResultAnalyzer {
                 continue;
             };
 
-            let mut modded_states = states.clone();
-
-            // Add final states to the state list if not existent.
-            // The Heuristic usually takes care of that indirectly
-            // but this is not the case when using the FPT
-            for final_state in cp.states.clone() {
-                modded_states.insert(final_state);
-            }
+            let states = {
+                let mut v: Vec<SemanticStateHash> = states.iter().cloned().collect();
+                // Since we always generate crash images at checkpoints, the state at the first
+                // fence is also a valid state of the previous checkpoint range. With FPT, failure
+                // point deduplication might have skipped that crash image, so we add it back here.
+                for final_state in &next_fence.states {
+                    if !states.contains(final_state) {
+                        v.push(final_state.clone());
+                    }
+                }
+                let cmp = order_semantic_states(&self.crash_images);
+                v.sort_by(|a, b| cmp(&self.semantic_states[a], &self.semantic_states[b]));
+                v
+            };
 
             println!("Checkpoint {} -> {}:", checkpoint, checkpoint + 1);
             if verbose {
@@ -384,44 +390,49 @@ impl ResultAnalyzer {
                         .fence_id
                 );
             }
-            print!("{} states: ", modded_states.len());
-            for state in modded_states.clone() {
-                format_state!(&state);
-                print!(", ");
-            }
-            println!("");
+            println!(
+                "{} states: {}",
+                states.len(),
+                states.iter().map(|state| format_state!(state)).join(", ")
+            );
 
-            let final_state_count = cp.states.len();
+            let final_state_count = next_fence.states.len();
 
             if final_state_count > 1 {
-                print!(
-                    "{} {}",
+                println!(
+                    "{} {} {}",
                     final_state_count.to_string().red(),
-                    "final states: ".red()
+                    "final states: ".red(),
+                    next_fence
+                        .states
+                        .iter()
+                        .map(|state| format_state!(state))
+                        .join(", ")
                 );
-                for state in &cp.states {
-                    print!("{}", self.format_state_hash(state));
-                    print!(", ");
-                }
-                println!("");
                 if verbose {
-                    print!("Dirty lines at checkpoint: ");
-                    for dirty_line in cp.dirty_lines {
-                        print!("{}, ", dirty_line);
-                    }
-                    println!("");
+                    println!(
+                        "Dirty lines at checkpoint: {}",
+                        next_fence
+                            .dirty_lines
+                            .iter()
+                            .map(|line| line.to_string())
+                            .join(", ")
+                    );
                 }
                 if diff {
-                    print_diffs_first(self.sorted_semantic_state_paths(cp.states.iter().cloned()));
+                    print_diffs_first(
+                        self.sorted_semantic_state_paths(next_fence.states.iter().cloned()),
+                    );
                 }
             } else {
                 println!(
                     "{} {}",
                     "Single final state: ".green(),
-                    self.format_state_hash(cp.states.first().unwrap()).green()
+                    self.format_state_hash(next_fence.states.first().unwrap())
+                        .green()
                 );
             }
-            if modded_states.len() <= 2 {
+            if states.len() <= 2 {
                 if final_state_count > 1 {
                     println!("{}", "(atomic)".yellow());
                 } else {
@@ -431,7 +442,7 @@ impl ResultAnalyzer {
                 println!("{}", "not atomic".red());
                 if diff {
                     print_diffs_consecutive(
-                        self.sorted_semantic_state_paths(modded_states.iter().cloned()),
+                        self.sorted_semantic_state_paths(states.iter().cloned()),
                     );
                 }
             }
