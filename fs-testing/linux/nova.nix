@@ -9,8 +9,8 @@ callPackage ./build-kernel.nix {
   src = fetchFromGitHub {
     owner = "NVSL";
     repo = "linux-nova";
-    rev = "976a4d1f3d5282863b23aa834e02012167be6ee2";
-    hash = "sha256-QUIs367joMJJCO2esrYaEX13h1ivHepipMGk9rKh/xs=";
+    rev = "593f927a78a6900d7cfec58199fb0a4a4fd1d646";
+    hash = "sha256-34N2AhLq51JM7iPbjxqkxJq5g7FSeyT5dp0ePpIXFis=";
   };
   config = ./nova.config;
 }
