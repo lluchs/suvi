@@ -265,8 +265,22 @@ impl ResultAnalyzer {
         println!("{} {}", "Test:".bold(), self.test_name.bold());
         println!("");
 
-        println!("Command: {}", self.test.trace_cmd_suffix);
-        println!("");
+        // Format command with one checkpoint per line.
+        println!(
+            "Command: {}",
+            self.test
+                .trace_cmd_suffix
+                .split("hypercall checkpoint ")
+                .skip_while(|part| part.is_empty())
+                .enumerate()
+                .map(|(i, part)| format!(
+                    "{}hypercall checkpoint {}",
+                    if i > 0 { "         " } else { "" },
+                    part
+                ))
+                .collect::<Vec<String>>()
+                .join("\n")
+        );
     }
 
     /// Analyze crash consistency properties of each checkpoint.
@@ -379,15 +393,19 @@ impl ResultAnalyzer {
                 v
             };
 
-            println!("Checkpoint {} -> {}:", checkpoint, checkpoint + 1);
+            println!("\nCheckpoint {} -> {}:", checkpoint, checkpoint + 1);
             if verbose {
                 println!(
-                    "trace line {} -> {}",
-                    checkpoint_first_fence.get(&checkpoint).unwrap().fence_id,
-                    checkpoint_first_fence
-                        .get(&(checkpoint + 1))
-                        .unwrap()
-                        .fence_id
+                    "{}",
+                    format!(
+                        "Trace entries {} -> {}",
+                        checkpoint_first_fence.get(&checkpoint).unwrap().fence_id,
+                        checkpoint_first_fence
+                            .get(&(checkpoint + 1))
+                            .unwrap()
+                            .fence_id
+                    )
+                    .white()
                 );
             }
             println!(
@@ -411,12 +429,16 @@ impl ResultAnalyzer {
                 );
                 if verbose {
                     println!(
-                        "Dirty lines at checkpoint: {}",
-                        next_fence
-                            .dirty_lines
-                            .iter()
-                            .map(|line| line.to_string())
-                            .join(", ")
+                        "{}",
+                        format!(
+                            "Dirty cache lines at checkpoint: {}",
+                            next_fence
+                                .dirty_lines
+                                .iter()
+                                .map(|line| line.to_string())
+                                .join(", ")
+                        )
+                        .white()
                     );
                 }
                 if diff {
@@ -454,9 +476,14 @@ impl ResultAnalyzer {
     /// Analyze whether images with partial NT stores should be generated.
     pub fn analyze_nt(&self, verbose: bool) -> Result<()> {
         let nt_states = self.find_nt_dependent_states();
+        let msg = format!("{} NT-dependent states", nt_states.len());
         println!(
             "{}",
-            format!("{} NT-dependent states", nt_states.len()).bold()
+            if nt_states.is_empty() {
+                msg.green()
+            } else {
+                msg.yellow()
+            },
         );
         for (state, crashes) in &nt_states {
             println!("{}", self.format_state_hash(&state.hash));
