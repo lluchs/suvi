@@ -529,4 +529,51 @@ impl ResultAnalyzer {
         serde_yaml::to_writer(&file, &crashes).context("failed writing nt_crashes.yaml")?;
         Ok(())
     }
+
+    /// Print the origins of the discovered states.
+    pub fn print_origins(&self) {
+        for state in &self.sorted_states {
+            let mut fences: BTreeMap<usize, &CrashMetadata> = BTreeMap::new();
+            for image_hash in &state.originating_images {
+                for crash in &self.crash_images[image_hash].originating_crashes {
+                    let entry = fences.entry(crash.fence_id).or_insert(crash);
+                    // Choose "best" image type: Full > Nothing > rest
+                    match crash.persistence_type {
+                        CrashPersistenceType::FullyPersisted { .. } => *entry = crash,
+                        CrashPersistenceType::NothingPersisted { .. } => {
+                            match entry.persistence_type {
+                                CrashPersistenceType::FullyPersisted { .. } => {}
+                                _ => *entry = crash,
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            println!("{} at fences:", self.format_state_hash(&state.hash).bold());
+            for (fence, crash) in fences {
+                print!("  ");
+                let fence_str = format!("{}", fence);
+                match crash.persistence_type {
+                    CrashPersistenceType::FullyPersisted { .. } => {
+                        println!("{}", fence_str.green())
+                    }
+                    CrashPersistenceType::StrictSubsetPersisted {
+                        ref dirty_lines, ..
+                    } => {
+                        println!(
+                            "{} (dirty lines: {})",
+                            fence_str.purple(),
+                            dirty_lines.iter().join(", ")
+                        )
+                    }
+                    CrashPersistenceType::NothingPersisted => {
+                        println!("{}", fence_str.normal())
+                    }
+                    CrashPersistenceType::NoWrites => println!("{} (no writes)", fence_str.white()),
+                }
+            }
+        }
+    }
 }

@@ -81,6 +81,9 @@ enum Commands {
         /// Rename semantic states to friendlier identifiers.
         #[clap(long)]
         rename_states: bool,
+        /// Print origins for each state.
+        #[clap(long)]
+        origins: bool,
     },
 }
 
@@ -153,6 +156,7 @@ fn main() -> Result<()> {
             diff,
             verbose,
             rename_states,
+            origins,
         } => {
             let mut ra = ResultAnalyzer::new(results)?;
             if rename_states {
@@ -162,6 +166,10 @@ fn main() -> Result<()> {
             ra.analyze_checkpoints(diff, verbose)?;
             println!();
             ra.analyze_nt(verbose)?;
+            if origins {
+                println!();
+                ra.print_origins();
+            }
         }
     }
     Ok(())
