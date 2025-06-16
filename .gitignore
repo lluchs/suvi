@@ -1,7 +1,8 @@
 __pycache__
 /target
 /.direnv
-/results
+/result
+/results*
 /panda
 /qemu
 /qemu_bin
