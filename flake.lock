@@ -132,15 +132,14 @@
     "panda-config": {
       "flake": false,
       "locked": {
-        "lastModified": 1,
-        "narHash": "sha256-AvkHgRrSF6axo/zA1Wt4wpTnwgzjdKORJ8AQLy81FK0=",
         "path": "./config.panda",
         "type": "path"
       },
       "original": {
         "path": "./config.panda",
         "type": "path"
-      }
+      },
+      "parent": []
     },
     "root": {
       "inputs": {
