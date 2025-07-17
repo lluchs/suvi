@@ -16,6 +16,7 @@ pub struct TraceVM {
     pipe: Pipe,
     process: Child,
     is_json_output: bool,
+    pipe_path: String,
 }
 
 fn relative_path(config_dir: &PathBuf, pathstring: &String) -> String {
@@ -175,6 +176,7 @@ impl TraceVM {
             pipe,
             process: child,
             is_json_output,
+            pipe_path: trace_config.pipe_path(),
         };
     }
 
@@ -183,8 +185,23 @@ impl TraceVM {
             b"HYPERCALL SUCCESS".as_slice(),
             b"HYPERCALL FAIL".as_slice(),
         ];
-        let success = self.pipe.wait_for_any(&variants).unwrap() == 0; // make sure we collected all output
-                                                                       // send SIGTERM for qemu to terminate gracefully
+
+        let res = self.pipe.wait_for_any(&variants);
+
+        let success = if res.is_err() {
+            if !self.is_json_output {
+                println!(
+                    "Pipe {} received error: {:?}, continuing...",
+                    self.pipe_path,
+                    res.as_ref().err().unwrap()
+                );
+            }
+            false
+        } else {
+            res.unwrap() == 0
+        };
+        // make sure we collected all output
+        // send SIGTERM for qemu to terminate gracefully
         unsafe {
             libc::kill(self.process.id() as i32, libc::SIGTERM);
         }

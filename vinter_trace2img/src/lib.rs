@@ -664,7 +664,7 @@ impl GenericCrashImageGenerator {
             .stdout(self.log.try_clone()?)
             .status()?;
         if !status.success() {
-            bail!("pre-failure tracing failed with status {}", status);
+            bail!("pre-failure tracing failed with status {} for {}", status, self.output_dir.display());
         }
 
         self.finish_covext(covext_dir)?;
@@ -695,7 +695,7 @@ impl GenericCrashImageGenerator {
                 .status()?;
 
             if !status.success() {
-                bail!("could not create boot snapshot: {}", status);
+                bail!("could not create boot snapshot: {} for {}", status, self.output_dir.display());
             }
         }
         Ok(())
@@ -757,7 +757,7 @@ impl GenericCrashImageGenerator {
             .status()?;
 
         if !status.success() {
-            bail!("pre-failure tracing failed with status {}", status);
+            bail!("pre-failure tracing failed with status {} for {}", status, self.output_dir.display());
         }
         self.finish_covext(covext_dir)?;
         Ok(path)

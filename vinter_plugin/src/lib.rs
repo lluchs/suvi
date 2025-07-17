@@ -492,7 +492,6 @@ pub extern "C" fn qemu_plugin_install(
         is_json_output: false,
         trace_pipe: String::new(),
     };
-    let mut is_json_output = false;
 
     for arg in args {
         let (key, value) = arg.split_once("=").expect("invalid argument");
@@ -529,7 +528,6 @@ pub extern "C" fn qemu_plugin_install(
             }
             "is_json_output" => {
                 conf.is_json_output = value.parse().unwrap();
-                is_json_output = conf.is_json_output;
             }
             "trace_pipe" => {
                 conf.trace_pipe = value.to_string();
