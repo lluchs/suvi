@@ -97,6 +97,9 @@
         suvi
         suvi-rust
       ];
+      buildInputs = [
+        pkgs.python3Packages.progress
+      ];
       shellHook = ''
         # Set up a plugin directory for PANDA
         dir=target/panda/x86_64-softmmu/panda/plugins
