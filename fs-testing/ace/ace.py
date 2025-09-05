@@ -885,7 +885,7 @@ def satisfyDep(current_sequence, pos, modified_sequence, modified_pos, open_dir_
         
         modified_pos = checkExistsDep(current_sequence, pos, modified_sequence, modified_pos, open_dir_map, open_file_map, file_length_map)
 
-    elif command == 'none' or command == 'sync':
+    elif command == 'none' or command == 'sync' or command == 'checkpoint':
         pass
 
     elif command == 'truncate':
@@ -1187,7 +1187,7 @@ def buildJlang(op_list, length_map, test_type):
         
         # command_str = command_str + off + ' ' + lenn + '\ncheckpoint ' + ret
         if int(ret) == int(num_ops)-1 or int(num_ops) == 1:
-            command_str = command_str + off + ' ' + lenn + '\ncheckpoint 0'
+            command_str = command_str + off + ' ' + lenn + '\n'
 
     
 
@@ -1208,7 +1208,7 @@ def buildJlang(op_list, length_map, test_type):
             log_file_handle.write("command string: " + command_str + "\n")
         else:
             if int(ret) == int(num_ops)-1 or int(num_ops) == 1:
-                command_str = command_str + command + ' ' + file.replace('/','') + '\ncheckpoint 0'
+                command_str = command_str + command + ' ' + file.replace('/','') + '\n'
             # command_str = command_str + command + ' ' + file.replace('/','') + '\ncheckpoint ' + ret
         
 
@@ -1220,7 +1220,7 @@ def buildJlang(op_list, length_map, test_type):
             log_file_handle.write("command string: " + command_str + "\n")
         else:
             if int(ret) == int(num_ops)-1 or int(num_ops) == 1:
-                command_str = command_str + command + ' ' + file.replace('/','') + '\ncheckpoint 0'
+                command_str = command_str + command + ' ' + file.replace('/','') + '\n'
             # command_str = command_str + command + ' ' + file.replace('/','') + '\ncheckpoint ' + ret
         
 
@@ -1231,7 +1231,7 @@ def buildJlang(op_list, length_map, test_type):
             log_file_handle.write("command string: " + command_str + "\n")
         else:
             if int(ret) == int(num_ops)-1 or int(num_ops) == 1:
-                command_str = command_str + command + '\ncheckpoint 0'
+                command_str = command_str + command + '\n'
             # command_str = command_str + command + '\ncheckpoint ' + ret
         
 
@@ -1241,12 +1241,16 @@ def buildJlang(op_list, length_map, test_type):
         if test_type == "pm":
             ret = flat_list[1]
             if int(ret) == int(num_ops)-1 or int(num_ops) == 1:
-                command_str = command_str + command + '\ncheckpoint 0'
+                command_str = command_str + command + '\n'
         else:
             command_str = command_str + command
 
-    if command == 'mark' and (test_type == "pm" or test_type == "multithread"):
-        command_str = command_str + command 
+    if command == 'checkpoint':
+        idx = flat_list[1]
+        command_str = command_str + command + ' ' + idx
+
+    # if command == 'mark' and (test_type == "pm" or test_type == "multithread"):
+    #     command_str = command_str + command 
 
     if command == 'truncate':
         file = flat_list[1]
@@ -1418,7 +1422,7 @@ def doPermutation(perm, test_type):
                 
                 seq.append(tuple(op))
 
-                if not skip_sync:
+                if not skip_sync and test_type != "pm":
                     sync_op = list()
                     if (test_type == "pm"):
                         sync_op.append('none')
@@ -1434,7 +1438,6 @@ def doPermutation(perm, test_type):
             log = '\t\t\tCurrent Sequence = {0}'.format(seq);
             log_file_handle.write(log)
 
-
             #--------------Satisy dependencies now--------------------
             # **PHASE 4** : Deterministic stage - satisfy dependencies for all ops in the list so far.
             modified_pos = 0
@@ -1443,6 +1446,15 @@ def doPermutation(perm, test_type):
             file_length_map = {}
             open_dir_map = {}
 
+            # Suvi: Insert checkpoints around each operation of the workloa.
+            checkpoint_idx = 1
+            def insert_checkpoint():
+                nonlocal modified_pos, checkpoint_idx
+                modified_sequence.insert(modified_pos, tuple(['checkpoint', str(checkpoint_idx)]))
+                checkpoint_idx += 1
+                modified_pos += 1
+                
+
             # test dir exists
             open_dir_map['test'] = 0
 
@@ -1450,7 +1462,9 @@ def doPermutation(perm, test_type):
             corefs = 0 
             for i in range(0, len(seq)):
                 modified_pos = satisfyDep(seq, i, modified_sequence, modified_pos, open_dir_map, open_file_map, file_length_map, test_type)
+                insert_checkpoint()
                 modified_pos += 1
+            insert_checkpoint()
         
             # now close all open files
             for file_name in open_file_map:
