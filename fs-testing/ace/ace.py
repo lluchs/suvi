@@ -1484,18 +1484,6 @@ def doPermutation(perm, test_type):
             with open(j_lang_file, "r") as f:
                 log_file_handle.write(str(f.readlines()))
 
-            if test_type == 'crashmonkey':
-                dest_dir = "dax_seq" + num_ops
-                exec_command = 'python3 cmAdapter.py -b ../tests/' + dest_dir + '/base.cpp -t ' + j_lang_file + ' -p ../tests/' + dest_dir + '/ -o ' + str(global_count)
-            if test_type == "pm":
-                exec_command = 'python3 cmAdapter.py -b ../tests/' + dest_dir + '/base.cpp -t ' + j_lang_file + ' -p ../tests/' + dest_dir + '/ -o ' + str(global_count)
-            # if test_type == "multithread":
-            #     exec_command = "python3 concurrentAdapter.py -b ../code/tests/" + dest_dir + "/base.cpp -t " + j_lang_file + " -p ../code/tests/multithread/ -o " + str(global_count) 
-            elif test_type == 'xfstest':
-                exec_command = 'python3 xfstestAdapter.py -t ' + j_lang_file + ' -p ../code/tests/' + dest_dir + '/ -n ' + str(global_count) + " -f generic"
-            subprocess.call(exec_command, shell=True)
-
-
             log = '\n\t\t\tModified sequence = {0}\n'.format(modified_sequence);
             log_file_handle.write(log)
 
@@ -1555,9 +1543,6 @@ def doPermutationV2(perm, test_type):
 
     with open(j2_lang_file, 'w') as f:
         f.writelines(buildJ2lang(seq, test_type))
-
-    exec_command = 'python3 xfstestAdapter.py -t ' + j2_lang_file + ' -p ../code/tests/' + dest_dir + ' -n ' + "{:03d}".format(global_count) + " -f generic"
-    subprocess.call(exec_command, shell=True)
 
 class SlowBar(FillingCirclesBar):
     suffix = '%(percent).0f%%  (Completed %(index)d skeletons with %(global_count)d workloads)'
@@ -1707,15 +1692,9 @@ def main():
 
     # copy base files into this directory
     # We assume that a directory ace-base exists with skeleton for the base j-lang and .cpp files. This has to be something pre-written according to the format required by your record-and-replay tool.
-    if test_type == "crashmonkey" or test_type == "xfstest":
-        dest_j_lang_file = '../tests/' + dest_dir + '/base-j-lang'
-        source_j_lang_file = '../tests/ace-base/base-j-lang'
-        copyfile(source_j_lang_file, dest_j_lang_file)
-
-    if test_type == "crashmonkey":
-        dest_j_lang_cpp = '../tests/' + dest_dir + '/base.cpp'
-        source_j_lang_cpp = '../tests/ace-base/base.cpp'
-        copyfile(source_j_lang_cpp, dest_j_lang_cpp)
+    dest_j_lang_file = '../tests/' + dest_dir + '/base-j-lang'
+    source_j_lang_file = 'base-j-lang'
+    copyfile(source_j_lang_file, dest_j_lang_file)
 
     # Create all permutations of persistence ops  of given sequence length. This will be merged to the phase-2 workload.
     for i in itertools.product(SyncSet, repeat=int(num_ops)):
