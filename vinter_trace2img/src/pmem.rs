@@ -838,9 +838,16 @@ impl X86PersistentMemory {
             if store.counter() > self.fenced_until && store_accessed {
                 subset_gen.yield_images(Some(i), IncludeNT::None, &mut yield_image)?;
             }
-            // Generate additional images with NT stores if there were any, and there were cached stores or we have seen all NT stores.
+            // Generate additional images with NT stores if there were any, and
+            //  - this was the last unordered NT store or
+            //  - there was a cached store.
             if !trailing_nt_stores.is_empty()
-                && (store.counter() > self.fenced_until || i == stores.len() - 1)
+                && ((store.counter() == 0
+                    && stores
+                        .get(i + 1)
+                        .map(|(s, _)| s.counter() > 0)
+                        .unwrap_or(true))
+                    || store.counter() > self.fenced_until)
             {
                 let mut nt_subset_gen = subset_gen.lazy_clone();
                 nt_subset_gen.set_mode(SubsetGenMode::NT);
