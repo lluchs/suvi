@@ -16,9 +16,13 @@
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.panda-config.url = "path:./config.panda";
     };
+    zig = {
+      url = "github:mitchellh/zig-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
-  outputs = { self, nixpkgs, globset, fenix, panda }:
+  outputs = { self, nixpkgs, globset, fenix, panda, zig }:
   let
     system = "x86_64-linux";
     overlays = [ fenix.overlays.default ];
@@ -67,6 +71,9 @@
     fs-dump = pkgs.callPackage ./fs-testing/fs-dump/default.nix {
       inherit globset;
     };
+    jlang = pkgs.callPackage ./fs-testing/ace/jlang.nix {
+      zig015 = zig.packages.${system}."0.15.1";
+    };
     kernels = {
       mainline = pkgs.callPackage ./fs-testing/linux/mainline.nix { };
       nova = pkgs.callPackage ./fs-testing/linux/nova.nix { };
@@ -81,7 +88,7 @@
   {
     packages.${system} = {
       default = suvi;
-      inherit suvi qemu-suvi hypercall fs-dump;
+      inherit suvi qemu-suvi hypercall fs-dump jlang;
 
       fs-testing = {
         inherit kernels initramfs;
@@ -96,6 +103,7 @@
         linux
         suvi
         suvi-rust
+        jlang
       ];
       buildInputs = [
         pkgs.python3Packages.progress
