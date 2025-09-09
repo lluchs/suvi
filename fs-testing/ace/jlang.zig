@@ -191,8 +191,12 @@ fn executeLine(allocator: std.mem.Allocator, file_map: *FileMap, line: []const u
 
     if (std.mem.eql(u8, cmd, "checkpoint")) {
         const ch_str = it.next() orelse return error.MissingArg;
-        const ch_num = try std.fmt.parseInt(u64, ch_str, 10);
-        std.debug.print("checkpoint {}\n", .{ch_num});
+        const res = try std.process.Child.run(.{
+            .allocator = allocator,
+            .argv = &[_][]const u8{"hypercall", "checkpoint", ch_str},
+        });
+        allocator.free(res.stdout);
+        allocator.free(res.stderr);
         return;
     }
 
