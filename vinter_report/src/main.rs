@@ -44,10 +44,10 @@ enum Commands {
         #[clap(long)]
         lines: Vec<usize>,
         /// Print PMEM entries
-        #[clap(short,long)]
+        #[clap(short, long)]
         pmem: bool,
         /// Print NVME entries
-        #[clap(short,long)]
+        #[clap(short, long)]
         nvme: bool,
     },
 
@@ -174,10 +174,15 @@ fn main() -> Result<()> {
             if rename_states {
                 ra.rename_states()?;
             }
+            let checkpoint_analysis = ra.analyze_checkpoints();
+            let nt_analysis = ra.analyze_nt();
             ra.print_header();
-            ra.analyze_checkpoints(diff, verbose)?;
+            checkpoint_analysis.print(diff, verbose)?;
             println!();
-            ra.analyze_nt(verbose)?;
+            nt_analysis.print(verbose);
+            if !nt_analysis.ok() {
+                nt_analysis.write_result()?;
+            }
             if origins {
                 println!();
                 ra.print_origins();
