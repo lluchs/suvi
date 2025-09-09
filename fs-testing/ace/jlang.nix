@@ -14,7 +14,7 @@ stdenv.mkDerivation {
 
   buildPhase = ''
     runHook preBuild
-    zig build-exe -O ReleaseSafe --name jlang "$src"
+    zig build-exe -O ReleaseSafe --name jlang -mcpu x86_64 "$src"
     runHook postBuild
   '';
 

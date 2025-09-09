@@ -9,6 +9,7 @@
 
   hypercall,
   fs-dump,
+  jlang,
 }:
 
 let
@@ -59,6 +60,7 @@ stdenv.mkDerivation {
   makeFlags = [
     "HYPERCALL=${hypercall}/bin/hypercall"
     "FS_DUMP=${fs-dump}/bin/fs-dump"
+    "JLANG=${jlang}/bin/jlang"
     "ZFS=${zfs}/bin"
     "default"
     "initramfs_zilpmem.cpio.gz"

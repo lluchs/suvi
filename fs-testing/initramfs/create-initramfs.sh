@@ -18,5 +18,6 @@ cp init initramfs
 "${BUSYBOX:-./busybox}" --install initramfs/bin
 cp "$HYPERCALL" initramfs/bin
 cp "$FS_DUMP" initramfs/bin
+cp "$JLANG" initramfs/bin
 
 (cd initramfs && find . -print0 | cpio --owner root:root --null -ov --format=newc | gzip -9)

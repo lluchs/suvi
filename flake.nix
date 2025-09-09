@@ -82,7 +82,7 @@
       zilpmem = pkgs.callPackage ./fs-testing/linux/zilpmem.nix { };
     };
     initramfs = pkgs.callPackage ./fs-testing/initramfs/default.nix {
-      inherit hypercall fs-dump;
+      inherit hypercall fs-dump jlang;
     };
   in
   {

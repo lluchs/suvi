@@ -1,14 +1,16 @@
 
 HYPERCALL ?= ../../vinter_trace/hypercall/hypercall
 FS_DUMP ?= ../fs-dump/target/x86_64-unknown-linux-musl/release/fs-dump
+JLANG ?= ../ace/jlang
 ZFS ?= ../zil-pmem/initramfs_zfs/bin
 INITRAMFS_DEPS := \
 	create-initramfs.sh \
 	busybox \
 	$(HYPERCALL) \
-	$(FS_DUMP)
+	$(FS_DUMP) \
+	$(JLANG)
 
-export HYPERCALL FS_DUMP
+export HYPERCALL FS_DUMP JLANG
 
 default: initramfs.cpio.gz initramfs_pmfs.cpio.gz initramfs_winefs.cpio.gz initramfs_mainline.cpio.gz
 .PHONY: default
