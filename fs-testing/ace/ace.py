@@ -1776,6 +1776,8 @@ def main():
     target = "for file in j-lang*; do mv $file {}; done"
     subprocess.call(target.format(target_path), shell = True)
 
+    subprocess.run([os.path.abspath("jlang_to_test.py")], cwd=target_path+'/../')
+
 
 if __name__ == '__main__':
     main()

@@ -29,6 +29,7 @@ fn jnameToReal(jname: []const u8) ?[:0]const u8 {
 fn executeLine(allocator: std.mem.Allocator, file_map: *FileMap, line: []const u8) !void {
     var it = std.mem.tokenizeAny(u8, line, " \t");
     const cmd = it.next() orelse return; // blank line
+    if (cmd[0] == '#') return; // comment
 
     if (std.mem.eql(u8, cmd, "open")) {
         const jname = it.next() orelse return error.MissingArg;
