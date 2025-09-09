@@ -664,7 +664,11 @@ impl GenericCrashImageGenerator {
             .stdout(self.log.try_clone()?)
             .status()?;
         if !status.success() {
-            bail!("pre-failure tracing failed with status {} for {}", status, self.output_dir.display());
+            bail!(
+                "pre-failure tracing failed with status {} for {}",
+                status,
+                self.output_dir.display()
+            );
         }
 
         self.finish_covext(covext_dir)?;
@@ -695,7 +699,11 @@ impl GenericCrashImageGenerator {
                 .status()?;
 
             if !status.success() {
-                bail!("could not create boot snapshot: {} for {}", status, self.output_dir.display());
+                bail!(
+                    "could not create boot snapshot: {} for {}",
+                    status,
+                    self.output_dir.display()
+                );
             }
         }
         Ok(())
@@ -757,7 +765,11 @@ impl GenericCrashImageGenerator {
             .status()?;
 
         if !status.success() {
-            bail!("pre-failure tracing failed with status {} for {}", status, self.output_dir.display());
+            bail!(
+                "pre-failure tracing failed with status {} for {}",
+                status,
+                self.output_dir.display()
+            );
         }
         self.finish_covext(covext_dir)?;
         Ok(path)
@@ -801,11 +813,9 @@ impl GenericCrashImageGenerator {
 
     /// Returns the output path to a semantic state, indexed by its own hash.
     fn semantic_state_path(&self, hash: &SemanticStateHash) -> PathBuf {
-        self.output_dir.join("semantic_states").join(format!(
-            "{}.{}.txt",
-            hash.get_hash().to_hex(),
-            if self.qemu_tracer { "qemu" } else { "panda" }
-        ))
+        self.output_dir
+            .join("semantic_states")
+            .join(format!("{}.txt", hash.get_hash().to_hex()))
     }
 
     fn run_panda_state_extractor(
