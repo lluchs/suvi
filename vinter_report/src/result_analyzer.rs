@@ -360,6 +360,10 @@ impl ResultAnalyzer {
         Ok(())
     }
 
+    pub fn test_name(&self) -> &str {
+        &self.test_name
+    }
+
     pub fn print_header(&self) {
         println!("{} {}", "Test:".bold(), self.test_name.bold());
         println!();

@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use colored::Colorize;
 use serde::Serialize;
 
 use vinter_common::Mmss;
@@ -90,6 +91,11 @@ enum Commands {
         /// Print origins for each state.
         #[clap(long)]
         origins: bool,
+    },
+    /// Analyze a set of tests.
+    AnalyzeBulk {
+        #[clap(value_parser)]
+        results: Vec<PathBuf>,
     },
 }
 
@@ -187,6 +193,48 @@ fn main() -> Result<()> {
                 println!();
                 ra.print_origins();
             }
+        }
+
+        Commands::AnalyzeBulk { results } => {
+            let mut ok_sum = 0;
+            let mut nt_sum = 0;
+            let total = results.len();
+            for results_path in results {
+                let ra = match ResultAnalyzer::new(results_path.clone()) {
+                    Ok(ra) => ra,
+                    Err(_) => {
+                        println!(
+                            "{} {}",
+                            &results_path
+                                .file_name()
+                                .map(|n| n.to_string_lossy())
+                                .unwrap_or("?".into()),
+                            "analysis error".bold().red()
+                        );
+                        continue;
+                    }
+                };
+                let checkpoint_analysis = ra.analyze_checkpoints();
+                println!(
+                    "{} {} {}",
+                    ra.test_name(),
+                    if checkpoint_analysis.ok() {
+                        ok_sum += 1;
+                        "ok".green()
+                    } else {
+                        "fail".red()
+                    },
+                    if checkpoint_analysis.ok() && !ra.analyze_nt().ok() {
+                        nt_sum += 1;
+                        "NT-dependent states".yellow()
+                    } else {
+                        "".normal()
+                    }
+                );
+            }
+            println!();
+            println!("{} tests ok, {} tests failed", ok_sum, total - ok_sum);
+            println!("{} tests with NT-dependent states", nt_sum);
         }
     }
     Ok(())
