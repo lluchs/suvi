@@ -37,6 +37,9 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let skip_blocks = std::env::var("FS_DUMP_SKIP_BLOCKS")
+        .map(|v| !v.is_empty())
+        .unwrap_or(false);
     let mut result = BTreeMap::new();
     for entry in WalkDir::new(path) {
         let entry = entry.expect("could not read dir entry");
@@ -76,7 +79,11 @@ fn main() {
                 st_uid: metadata.uid(),
                 st_gid: metadata.gid(),
                 st_size: metadata.size(),
-                st_blocks: metadata.blocks(),
+                st_blocks: if skip_blocks {
+                    u64::MAX
+                } else {
+                    metadata.blocks()
+                },
                 st_atim_sec: metadata.atime(),
                 st_atim_nsec: metadata.atime_nsec(),
                 st_mtim_sec: metadata.mtime(),
@@ -87,12 +94,9 @@ fn main() {
         );
     }
 
-    let name = "QEMU_FS_DUMP";
-    let is_qemu = match std::env::var(name) {
-        Ok(v) => v == "1",
-        Err(_) => false,
-    };
-
+    let is_qemu = std::env::var("QEMU_FS_DUMP")
+        .map(|v| v == "1")
+        .unwrap_or(false);
     if is_qemu {
         println!("QEMU_FS_DUMP START");
     }

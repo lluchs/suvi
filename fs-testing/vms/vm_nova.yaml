@@ -1,7 +1,7 @@
 commands:
   trace_cmd_prefix: 'mount -tNOVA -oinit /dev/pmem0 /mnt && sync'
   recovery_cmd: 'mount -oro -tNOVA /dev/pmem0 /mnt && ls -lah /mnt && ( [ ! -f /mnt/myfile ] || cat /mnt/myfile ) && fs-dump --contents /mnt > /dev/null && hypercall success'
-  dump_cmd_prefix: 'mount -oro -tNOVA /dev/pmem0 /mnt && fs-dump --contents /mnt && umount /mnt && mount -tNOVA /dev/pmem0 /mnt'
+  dump_cmd_prefix: 'mount -oro -tNOVA /dev/pmem0 /mnt && FS_DUMP_SKIP_BLOCKS=1 fs-dump --contents /mnt && umount /mnt && mount -tNOVA /dev/pmem0 /mnt'
 vm:
   pmem_start: 134217728 # 128 * 2**20
   pmem_len: 5242880 # 5 * 2**20
