@@ -80,7 +80,9 @@ pub enum IncludeNT {
 }
 
 #[derive(PartialEq, PartialOrd, Eq, Ord, Debug, Clone, Serialize, Deserialize)]
-pub enum CrashPersistenceType {
+pub enum PMCrashPersistenceType {
+    /// No PM part of this crash image.
+    None,
     /// We always create an image at a checkpoint, even if there are no writes.
     NoWrites,
     /// Image with no pending writes persisted.
@@ -104,6 +106,19 @@ pub enum CrashPersistenceType {
         /// Dirty lines are all lines that are not (fully) persisted in this image.
         dirty_lines: Vec<usize>,
     },
+}
+
+#[derive(PartialEq, PartialOrd, Eq, Ord, Debug, Clone, Serialize, Deserialize)]
+pub enum NVMeCrashPersistenceType {
+    /// No NVMe part of this crash image.
+    None,
+    /// Image with no pending writes persisted.
+    NothingPersisted,
+    /// Image with all pending writes persisted.
+    FullyPersisted {
+        /// Which blocks were persisted to create this image?
+        persisted_blocks: Vec<usize>,
+    },
     /// Image generated from NVMe random heuristic.
     NVMeRandomImage,
 }
@@ -113,7 +128,8 @@ pub struct CrashMetadata {
     pub fence_id: usize,
     /// -1 is before the first checkpoint
     pub checkpoint_id: isize,
-    pub persistence_type: CrashPersistenceType,
+    pub pm_persistence_type: PMCrashPersistenceType,
+    pub nvme_persistence_type: NVMeCrashPersistenceType,
 }
 
 macro_rules! hash_impls {
@@ -206,22 +222,6 @@ pub enum HeuristicState {
     },
     /// Heuristic was disabled, we used a subset of all modified lines.
     AllConsidered,
-}
-
-/// Describes a crash image and all CrashMetadata that have been discovered to lead to this crash image.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct CrashImage {
-    pub hash: CrashImageHash,
-    pub heuristic: HeuristicState,
-}
-
-impl CrashImage {
-    pub fn new(hash: CrashImageHash) -> CrashImage {
-        CrashImage {
-            hash,
-            heuristic: HeuristicState::NotConsidered,
-        }
-    }
 }
 
 mod combo_hash_format {
@@ -331,11 +331,10 @@ impl std::fmt::Display for ComboCrashImageHash {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ComboCrashImage {
     pub hash: ComboCrashImageHash,
-    pub pmem: Option<CrashImage>,
-    pub nvme: Option<CrashImage>,
+    pub heuristic: HeuristicState,
     pub originating_crashes: Vec<CrashMetadata>,
 }
 
@@ -343,43 +342,33 @@ impl ComboCrashImage {
     pub fn new(combohash: ComboCrashImageHash) -> ComboCrashImage {
         ComboCrashImage {
             hash: combohash,
-            pmem: match combohash.pmem {
-                Some(hash) => Some(CrashImage::new(hash)),
-                None => None,
-            },
-            nvme: match combohash.nvme {
-                Some(hash) => Some(CrashImage::new(hash)),
-                None => None,
-            },
+            heuristic: HeuristicState::NotConsidered,
             originating_crashes: Vec::new(),
         }
     }
 
-    pub fn get_pmem_hash(&self) -> Option<CrashImageHash> {
-        self.pmem.as_ref().map(|x| x.hash)
-    }
-
-    pub fn get_nvme_hash(&self) -> Option<CrashImageHash> {
-        self.nvme.as_ref().map(|x| x.hash)
-    }
-
-    pub fn get_pmem_heuristic(&self) -> Option<HeuristicState> {
-        self.pmem.as_ref().map(|x| x.heuristic.clone())
-    }
-
-    pub fn get_nvme_heuristic(&self) -> Option<HeuristicState> {
-        self.nvme.as_ref().map(|x| x.heuristic.clone())
-    }
-
-    pub fn set_pmem_heuristic(&mut self, heuristic: HeuristicState) {
-        if let Some(pmem) = &mut self.pmem {
-            pmem.heuristic = heuristic;
-        }
-    }
-
-    pub fn set_nvme_heuristic(&mut self, heuristic: HeuristicState) {
-        if let Some(nvme) = &mut self.nvme {
-            nvme.heuristic = heuristic;
+    /// Combines a PM and an NVMe crash image.
+    /// Both images must not have a counterpart and must have exactly one originating crash.
+    pub fn combine(
+        pm: Option<&ComboCrashImage>,
+        nvme: Option<&ComboCrashImage>,
+    ) -> ComboCrashImage {
+        match (pm, nvme) {
+            (None, None) => panic!("ComboCrashImage::combine called with no images"),
+            (None, Some(nvme)) => nvme.clone(),
+            (Some(pm), None) => pm.clone(),
+            (Some(pm), Some(nvme)) => {
+                assert!(pm.hash.nvme.is_none());
+                assert!(nvme.hash.pmem.is_none());
+                assert!(nvme.originating_crashes.len() == 1);
+                let mut combo = pm.clone();
+                combo.hash.nvme = nvme.hash.nvme;
+                let nvme_pt = &nvme.originating_crashes[0].nvme_persistence_type;
+                for c in combo.originating_crashes.iter_mut() {
+                    c.nvme_persistence_type = nvme_pt.clone();
+                }
+                combo
+            }
         }
     }
 }

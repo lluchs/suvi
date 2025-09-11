@@ -50,8 +50,8 @@ impl NvmeDevice {
         }
     }
 
-    pub fn generate_nothing_persisted_data(&self) -> Vec<u8> {
-        self.persisted_content.clone()
+    pub fn generate_nothing_persisted_data(&self) -> &[u8] {
+        &self.persisted_content
     }
 
     pub fn generate_everything_persisted_data(&self) -> Vec<u8> {

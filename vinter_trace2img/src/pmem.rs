@@ -15,7 +15,7 @@ use serde::Serialize;
 use vinter_common::trace::{PmemTraceEntry, TraceEntry};
 use vinter_common::{
     config::{CacheMode, CrashImageGeneratorOptions},
-    trace, CrashMetadata, CrashPersistenceType, IncludeNT,
+    trace, CrashMetadata, IncludeNT, PMCrashPersistenceType,
 };
 
 use crate::set::random_subsets_limit;
@@ -751,7 +751,7 @@ impl X86PersistentMemory {
         trace_id: usize,
         accessed_lines: AccessedMemory,
         rng: &mut fastrand::Rng,
-        mut yield_image: impl FnMut(&MemoryImageMmap, Vec<CrashPersistenceType>) -> Result<()>,
+        mut yield_image: impl FnMut(&MemoryImageMmap, Vec<PMCrashPersistenceType>) -> Result<()>,
     ) -> Result<()> {
         let include_lines = self
             .dirty_lines
@@ -860,13 +860,13 @@ impl X86PersistentMemory {
                 if let Some(crashes) = self.nt_crashes.as_ref().and_then(|m| m.get(&trace_id)) {
                     let nt_subsets = crashes
                         .iter()
-                        .filter_map(|crash| match &crash.persistence_type {
-                            CrashPersistenceType::StrictSubsetPersisted {
+                        .filter_map(|crash| match &crash.pm_persistence_type {
+                            PMCrashPersistenceType::StrictSubsetPersisted {
                                 write_limit: Some(write_limit),
                                 persisted_lines,
                                 ..
                             } if *write_limit == i => persisted_lines.as_ref(),
-                            CrashPersistenceType::FullyPersisted {
+                            PMCrashPersistenceType::FullyPersisted {
                                 persisted_lines, ..
                             } if i == stores.len() - 1 => Some(persisted_lines),
                             _ => None,
@@ -1073,7 +1073,7 @@ impl SubsetGen {
         &mut self,
         write_limit: Option<usize>,
         include_nt: IncludeNT,
-        mut yield_image: impl FnMut(&MemoryImageMmap, Vec<CrashPersistenceType>) -> Result<()>,
+        mut yield_image: impl FnMut(&MemoryImageMmap, Vec<PMCrashPersistenceType>) -> Result<()>,
     ) -> Result<()> {
         for group in self.groups.iter_mut().filter(|g| g.dirty) {
             group.dirty = false;
@@ -1085,7 +1085,7 @@ impl SubsetGen {
             yield_image(
                 &group.image,
                 if self.mode == SubsetGenMode::PersistentCache {
-                    vec![CrashPersistenceType::StrictSubsetPersisted {
+                    vec![PMCrashPersistenceType::StrictSubsetPersisted {
                         persisted_lines: None,
                         write_limit,
                         include_nt: include_nt.clone(),
@@ -1095,7 +1095,7 @@ impl SubsetGen {
                     group
                         .lines
                         .iter()
-                        .map(|lines| CrashPersistenceType::StrictSubsetPersisted {
+                        .map(|lines| PMCrashPersistenceType::StrictSubsetPersisted {
                             persisted_lines: Some(lines.iter().copied().collect()),
                             write_limit,
                             include_nt: include_nt.clone(),
@@ -1170,7 +1170,7 @@ impl<'a> SubsetGenClone<'a> {
         &mut self,
         write_limit: Option<usize>,
         include_nt: IncludeNT,
-        mut yield_image: impl FnMut(&MemoryImageMmap, Vec<CrashPersistenceType>) -> Result<()>,
+        mut yield_image: impl FnMut(&MemoryImageMmap, Vec<PMCrashPersistenceType>) -> Result<()>,
     ) -> Result<()> {
         self.modified
             .yield_images(write_limit, include_nt, &mut yield_image)

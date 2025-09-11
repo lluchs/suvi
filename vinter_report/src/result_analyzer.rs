@@ -8,8 +8,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use vinter_common::{
-    config::Test, ComboCrashImage, ComboCrashImageHash, CrashMetadata, CrashPersistenceType,
-    IncludeNT, SemanticState, SemanticStateHash,
+    config::Test, ComboCrashImage, ComboCrashImageHash, CrashMetadata, IncludeNT,
+    PMCrashPersistenceType, SemanticState, SemanticStateHash,
 };
 
 fn diff(file1: &Path, file2: &Path) {
@@ -152,8 +152,8 @@ impl ResultAnalyzer {
             for img in &state.originating_images {
                 for crash in &self.crash_images[img].originating_crashes {
                     if matches!(
-                        crash.persistence_type,
-                        CrashPersistenceType::FullyPersisted { .. }
+                        crash.pm_persistence_type,
+                        PMCrashPersistenceType::FullyPersisted { .. }
                     ) {
                         state_has_fully_persisted.insert(state.hash.clone());
                     }
@@ -179,9 +179,9 @@ impl ResultAnalyzer {
                     let fence = f.get_mut(&cp).unwrap();
                     if fence.fence_id == crash.fence_id {
                         fence.states.insert(state.hash.clone());
-                        if let CrashPersistenceType::FullyPersisted {
+                        if let PMCrashPersistenceType::FullyPersisted {
                             persisted_lines, ..
-                        } = &crash.persistence_type
+                        } = &crash.pm_persistence_type
                         {
                             fence.dirty_lines.extend(persisted_lines);
                         }
@@ -282,10 +282,11 @@ impl ResultAnalyzer {
                     .into_iter()
                     .map(|(_, chunk)| chunk.copied().collect::<Vec<&CrashMetadata>>())
                     .filter(|chunk| {
-                        chunk.iter().all(|crash| match crash.persistence_type {
-                            CrashPersistenceType::FullyPersisted { ref include_nt, .. }
-                            | CrashPersistenceType::StrictSubsetPersisted {
-                                ref include_nt, ..
+                        chunk.iter().all(|crash| match crash.pm_persistence_type {
+                            PMCrashPersistenceType::FullyPersisted { ref include_nt, .. }
+                            | PMCrashPersistenceType::StrictSubsetPersisted {
+                                ref include_nt,
+                                ..
                             } => {
                                 matches!(include_nt, IncludeNT::Partial { .. } | IncludeNT::Full)
                             }
@@ -391,11 +392,11 @@ impl ResultAnalyzer {
                 for crash in &self.crash_images[image_hash].originating_crashes {
                     let entry = fences.entry(crash.fence_id).or_insert(crash);
                     // Choose "best" image type: Full > Nothing > rest
-                    match crash.persistence_type {
-                        CrashPersistenceType::FullyPersisted { .. } => *entry = crash,
-                        CrashPersistenceType::NothingPersisted { .. } => {
-                            match entry.persistence_type {
-                                CrashPersistenceType::FullyPersisted { .. } => {}
+                    match crash.pm_persistence_type {
+                        PMCrashPersistenceType::FullyPersisted { .. } => *entry = crash,
+                        PMCrashPersistenceType::NothingPersisted { .. } => {
+                            match entry.pm_persistence_type {
+                                PMCrashPersistenceType::FullyPersisted { .. } => {}
                                 _ => *entry = crash,
                             }
                         }
@@ -408,11 +409,11 @@ impl ResultAnalyzer {
             for (fence, crash) in fences {
                 print!("  ");
                 let fence_str = format!("{}", fence);
-                match crash.persistence_type {
-                    CrashPersistenceType::FullyPersisted { .. } => {
+                match crash.pm_persistence_type {
+                    PMCrashPersistenceType::FullyPersisted { .. } => {
                         println!("{}", fence_str.green())
                     }
-                    CrashPersistenceType::StrictSubsetPersisted {
+                    PMCrashPersistenceType::StrictSubsetPersisted {
                         ref dirty_lines, ..
                     } => {
                         println!(
@@ -421,11 +422,12 @@ impl ResultAnalyzer {
                             dirty_lines.iter().join(", ")
                         )
                     }
-                    CrashPersistenceType::NothingPersisted
-                    | CrashPersistenceType::NVMeRandomImage => {
+                    PMCrashPersistenceType::NothingPersisted | PMCrashPersistenceType::None => {
                         println!("{}", fence_str.normal())
                     }
-                    CrashPersistenceType::NoWrites => println!("{} (no writes)", fence_str.white()),
+                    PMCrashPersistenceType::NoWrites => {
+                        println!("{} (no writes)", fence_str.white())
+                    }
                 }
             }
         }
@@ -589,7 +591,7 @@ impl<'a> Display for NtAnalysis<'a> {
                     writeln!(
                         f,
                         "    - fence {} {:?}",
-                        crash.fence_id, crash.persistence_type
+                        crash.fence_id, crash.pm_persistence_type
                     )?;
                 }
             }

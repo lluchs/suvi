@@ -19,7 +19,7 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 
 use vinter_common::{
-    ComboCrashImage, ComboCrashImageHash, CrashPersistenceType, HeuristicState, Mmss,
+    ComboCrashImage, ComboCrashImageHash, HeuristicState, Mmss, PMCrashPersistenceType,
 };
 
 use memory_image::MemoryImageMmap;
@@ -28,8 +28,8 @@ use vinter_common::{
     trace::TraceEntry,
 };
 use vinter_trace2img::{
-    AccessedMemory, DisplayDirtyCacheLine, GenericCrashImageGenerator, MemoryReplayer,
-    PartialRerunConfig, WarningType, X86PersistentMemory, NvmeDevice,
+    AccessedMemory, DisplayDirtyCacheLine, GenericCrashImageGenerator, MemoryReplayer, NvmeDevice,
+    PartialRerunConfig, WarningType, X86PersistentMemory,
 };
 
 #[derive(Parser)]
@@ -150,7 +150,8 @@ async fn main() -> Result<()> {
             let options = CrashImageGeneratorOptions::default();
             let pmem_mem = X86PersistentMemory::new(pmem_image, options, None)?;
             let nvme_device = NvmeDevice::new(nvme_image.to_vec());
-            let mut replayer = MemoryReplayer::new(Some(pmem_mem), Some(nvme_device), &trace.parent().unwrap());
+            let mut replayer =
+                MemoryReplayer::new(Some(pmem_mem), Some(nvme_device), &trace.parent().unwrap());
             let mem = replayer.pmem_mem.clone();
             let detail_fences: HashSet<usize> = detail_fences.into_iter().collect();
             let dir = trace.parent().unwrap();
@@ -165,10 +166,7 @@ async fn main() -> Result<()> {
                             .into_values()
                             .filter(|crash_image| {
                                 matches!(
-                                    crash_image
-                                        .get_pmem_heuristic()
-                                        .context("Crash Image Combo has no PMEM image")
-                                        .unwrap(),
+                                    crash_image.heuristic,
                                     HeuristicState::HeuristicApplied { .. }
                                 )
                             })
@@ -178,8 +176,8 @@ async fn main() -> Result<()> {
                                     .iter()
                                     .filter(|crash| {
                                         matches!(
-                                            crash.persistence_type,
-                                            CrashPersistenceType::FullyPersisted { .. }
+                                            crash.pm_persistence_type,
+                                            PMCrashPersistenceType::FullyPersisted { .. }
                                         )
                                     })
                                     .map(|crash| (crash.fence_id, crash_image.hash.clone()))
@@ -432,7 +430,13 @@ fn run_test1(
     generator_options: CrashImageGeneratorOptions,
     rerun_config: PartialRerunConfig,
     qemu_tracer: bool,
-) -> Result<(GenericCrashImageGenerator, PathBuf, usize, usize, Vec<String>)> {
+) -> Result<(
+    GenericCrashImageGenerator,
+    PathBuf,
+    usize,
+    usize,
+    Vec<String>,
+)> {
     let mut fences_log_text = "fences";
     if matches!(
         generator_options.algorithm,
@@ -474,7 +478,11 @@ fn run_test1(
             println!("Replaying trace...");
         }
 
-        (pmem_fences_with_writes, nvme_flushes_with_writes, replay_image_missmatches) = gen.replay().context("replay failed")?;
+        (
+            pmem_fences_with_writes,
+            nvme_flushes_with_writes,
+            replay_image_missmatches,
+        ) = gen.replay().context("replay failed")?;
 
         if !json {
             println!(
@@ -501,7 +509,13 @@ fn run_test1(
 }
 
 async fn run_test2(
-    t1_result: Result<(GenericCrashImageGenerator, PathBuf, usize, usize, Vec<String>)>,
+    t1_result: Result<(
+        GenericCrashImageGenerator,
+        PathBuf,
+        usize,
+        usize,
+        Vec<String>,
+    )>,
     rerun_config: PartialRerunConfig,
     json: bool,
     verbose: bool,
@@ -510,7 +524,13 @@ async fn run_test2(
     pool: &ThreadPool,
     poolguard: &Arc<Semaphore>,
 ) -> Result<GenericCrashImageGenerator> {
-    let (mut gen, test, pmem_fences_with_writes, nvme_flushes_with_writes, replay_image_missmatches) = t1_result?;
+    let (
+        mut gen,
+        test,
+        pmem_fences_with_writes,
+        nvme_flushes_with_writes,
+        replay_image_missmatches,
+    ) = t1_result?;
 
     if rerun_config.semantic_state {
         if !json {
@@ -518,7 +538,11 @@ async fn run_test2(
         }
         gen.extract_semantic_states(pool, poolguard)
             .await
-            .context(format!("semantic state extraction for {} on {} failed", vm, test.file_stem().unwrap().to_str().unwrap().to_string()))?;
+            .context(format!(
+                "semantic state extraction for {} on {} failed",
+                vm,
+                test.file_stem().unwrap().to_str().unwrap().to_string()
+            ))?;
     }
 
     let now = Instant::now();

@@ -1,3 +1,4 @@
+use itertools::Itertools;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -17,7 +18,10 @@ use std::sync::Arc;
 use tempfile::NamedTempFile;
 use tokio::sync::Semaphore;
 use vinter_common::trace::{NvmeTraceEntry, PmemTraceEntry};
-use vinter_common::{ComboCrashImage, ComboCrashImageHash, CrashImageHash, SemanticStateHash};
+use vinter_common::{
+    ComboCrashImage, ComboCrashImageHash, CrashImageHash, NVMeCrashPersistenceType,
+    SemanticStateHash,
+};
 use vinter_trace::WorkDir;
 
 use std::sync::mpsc::channel;
@@ -29,7 +33,7 @@ use vinter_common::{
     config::{Config, CrashImageGenerator, CrashImageGeneratorOptions, Test},
     fptree::FailurePointTree,
     trace::{self, TraceEntry},
-    CrashMetadata, CrashPersistenceType, HeuristicState, IncludeNT, SemanticState,
+    CrashMetadata, HeuristicState, IncludeNT, PMCrashPersistenceType, SemanticState,
 };
 use vinter_trace::tracer::trace_vm;
 
@@ -251,6 +255,8 @@ pub struct GenericCrashImageGenerator {
     failure_point_tree: FailurePointTree,
     log: File,
     rng: fastrand::Rng,
+    /// Generated partial crash images, to avoid duplicate writes.
+    partial_crash_images: HashSet<CrashImageHash>,
     /// Generated crash images, indexed by their hash.
     pub crash_images: HashMap<ComboCrashImageHash, ComboCrashImage>,
     /// Semantic states extracted the crash images, indexed by their hash.
@@ -266,8 +272,6 @@ pub struct GenericCrashImageGenerator {
     stacktrace: bool,
     qemu_tracer: bool,
     work_dir: WorkDir,
-    last_pmem_hash: Option<CrashImageHash>,
-    last_nvme_hash: Option<CrashImageHash>,
     timing_start_trace: Instant,
     timing_start_crash_image_generation: Instant,
     timing_start_semantic_state_generation: Instant,
@@ -527,6 +531,7 @@ impl GenericCrashImageGenerator {
             failure_point_tree: FailurePointTree::new(),
             log,
             rng: fastrand::Rng::with_seed(1633634632),
+            partial_crash_images: HashSet::new(),
             crash_images,
             semantic_states: HashMap::new(),
             warnings: HashMap::new(),
@@ -537,8 +542,6 @@ impl GenericCrashImageGenerator {
             stacktrace,
             qemu_tracer,
             work_dir,
-            last_pmem_hash: None,
-            last_nvme_hash: None,
             timing_start_trace: Instant::now(),
             timing_start_crash_image_generation: Instant::now(),
             timing_start_semantic_state_generation: Instant::now(),
@@ -854,7 +857,8 @@ impl GenericCrashImageGenerator {
             .arg(
                 self.crash_image_path(
                     &crash_img
-                        .get_pmem_hash()
+                        .hash
+                        .pmem
                         .context(format!(
                             "Combo Crash Image Hash {} does not have a PMEM hash",
                             crash_img.hash
@@ -911,25 +915,21 @@ impl GenericCrashImageGenerator {
             }
             self.failed_recovery_count += 1;
         }
-        self.crash_images.entry(*hash).and_modify(|img| {
-            match &mut img
-                .get_pmem_heuristic()
-                .context("Crash Image Combo has no PMEM image")
-                .unwrap()
-            {
+        self.crash_images
+            .entry(*hash)
+            .and_modify(|img| match &mut img.heuristic {
                 HeuristicState::NotConsidered => {
-                    img.set_pmem_heuristic(HeuristicState::HeuristicApplied {
+                    img.heuristic = HeuristicState::HeuristicApplied {
                         heuristic_images: Vec::new(),
                         fences: vec![trace_id],
                         read_lines: accessed.lines().len(),
-                    });
+                    };
                 }
                 HeuristicState::HeuristicApplied { fences, .. } => {
                     fences.push(trace_id);
                 }
                 _ => {}
-            }
-        });
+            });
 
         // Include the results from the previous heuristic run to prevent cases where lines were deleted.
         let result = if let Some(last) = self.last_reads_heuristic.take() {
@@ -961,7 +961,151 @@ impl GenericCrashImageGenerator {
         Ok(result)
     }
 
-    fn insert_crash_image(
+    /// Write a PMEM crash image, if it does not exist yet. Return its hash.
+    fn write_pmem_image(&mut self, image: &impl MemoryImage) -> Result<CrashImageHash> {
+        let hash = CrashImageHash::new(image.hash().into());
+        if self.partial_crash_images.insert(hash) {
+            let path = self.crash_image_path(&hash, ImageType::Pmem);
+            image.persist(&mut File::create(path)?)?;
+        }
+        Ok(hash)
+    }
+
+    /// Write an NVme crash image, if it does not exist yet. Return its hash.
+    fn write_nvme_image(&mut self, image: &[u8]) -> Result<CrashImageHash> {
+        let hash = CrashImageHash::new(blake3::hash(image));
+        if self.partial_crash_images.insert(hash) {
+            let path = self.crash_image_path(&hash, ImageType::Nvme);
+            let mut file = File::create(path)?;
+            file.write_all(image).context("could not dump NVMe image")?;
+        }
+        Ok(hash)
+    }
+
+    /// Generates no writes and fully persisted PM crash images.
+    fn generate_pmem_images(
+        &mut self,
+        fence_id: usize,
+        mem: &mut X86PersistentMemory,
+        checkpoint_id: isize,
+    ) -> Result<(Option<ComboCrashImage>, Option<ComboCrashImage>)> {
+        if !self.vm_config.vm.run_on_pmem {
+            return Ok((None, None));
+        }
+
+        let no_writes = mem.dirty_lines.is_empty();
+
+        // At each relevant fence, create crash images:
+        // 1. with no pending writes persisted
+        let no_writes_hash = self.write_pmem_image(&mem.image)?;
+        let mut no_writes_img = ComboCrashImage::new(ComboCrashImageHash {
+            pmem: Some(no_writes_hash),
+            nvme: None,
+        });
+        no_writes_img.originating_crashes.push(CrashMetadata {
+            fence_id,
+            pm_persistence_type: if no_writes {
+                PMCrashPersistenceType::NoWrites
+            } else {
+                PMCrashPersistenceType::NothingPersisted
+            },
+            nvme_persistence_type: NVMeCrashPersistenceType::None,
+            checkpoint_id,
+        });
+
+        // At a checkpoint, we create images even if there are no pending writes.
+        // Skip computing the other images and running the heuristic in this case.
+        let fully_persisted_img = if no_writes {
+            None
+        } else {
+            // 2. with all pending writes persisted
+            let mut fully_persisted_mem = mem.try_clone()?;
+            fully_persisted_mem.persist_unpersisted();
+            let fully_persisted_hash = self.write_pmem_image(&fully_persisted_mem.image)?;
+            let mut fully_persisted_img = ComboCrashImage::new(ComboCrashImageHash {
+                pmem: Some(fully_persisted_hash),
+                nvme: None,
+            });
+            fully_persisted_img.originating_crashes.push(CrashMetadata {
+                fence_id,
+                pm_persistence_type: PMCrashPersistenceType::FullyPersisted {
+                    persisted_lines: mem.dirty_lines.keys().copied().collect(),
+                    include_nt: if mem.dirty_lines.values().any(|l| l.has_nt_stores()) {
+                        IncludeNT::Full
+                    } else {
+                        IncludeNT::None
+                    },
+                },
+                nvme_persistence_type: NVMeCrashPersistenceType::None,
+                checkpoint_id,
+            });
+            Some(fully_persisted_img)
+        };
+        Ok((Some(no_writes_img), fully_persisted_img))
+    }
+
+    /// Generates no writes and fully persisted NVMe crash images.
+    fn generate_nvme_images(
+        &mut self,
+        fence_id: usize,
+        nvme_device: &mut NvmeDevice,
+        checkpoint_id: isize,
+    ) -> Result<(Option<ComboCrashImage>, Option<ComboCrashImage>)> {
+        if !self.vm_config.vm.run_on_nvme {
+            return Ok((None, None));
+        }
+        let no_writes_hash =
+            self.write_nvme_image(nvme_device.generate_nothing_persisted_data())?;
+        let mut no_writes_img = ComboCrashImage::new(ComboCrashImageHash {
+            pmem: None,
+            nvme: Some(no_writes_hash),
+        });
+        no_writes_img.originating_crashes.push(CrashMetadata {
+            fence_id,
+            pm_persistence_type: PMCrashPersistenceType::None,
+            nvme_persistence_type: NVMeCrashPersistenceType::NothingPersisted,
+            checkpoint_id,
+        });
+
+        let fully_persisted_img = if nvme_device.unpersisted_content.is_empty() {
+            None
+        } else {
+            let fully_persisted_hash =
+                self.write_nvme_image(&nvme_device.generate_everything_persisted_data())?;
+            let mut fully_persisted_img = ComboCrashImage::new(ComboCrashImageHash {
+                pmem: None,
+                nvme: Some(fully_persisted_hash),
+            });
+            fully_persisted_img.originating_crashes.push(CrashMetadata {
+                fence_id,
+                pm_persistence_type: PMCrashPersistenceType::None,
+                nvme_persistence_type: NVMeCrashPersistenceType::FullyPersisted {
+                    persisted_blocks: nvme_device.get_unpersisted_content_addr(),
+                },
+                checkpoint_id,
+            });
+            Some(fully_persisted_img)
+        };
+        Ok((Some(no_writes_img), fully_persisted_img))
+    }
+
+    /// Insert a crash image, or its metadata if it already exists.
+    fn insert_crash_image_metadata(&mut self, mut img: ComboCrashImage) {
+        use std::collections::hash_map::Entry;
+        match self.crash_images.entry(img.hash) {
+            Entry::Occupied(mut occupied_entry) => {
+                occupied_entry
+                    .get_mut()
+                    .originating_crashes
+                    .append(&mut img.originating_crashes);
+            }
+            Entry::Vacant(vacant_entry) => {
+                vacant_entry.insert(img);
+            }
+        }
+    }
+
+    fn insert_crash_images(
         &mut self,
         fence_id: usize,
         crash_image_type: ImageType,
@@ -970,127 +1114,79 @@ impl GenericCrashImageGenerator {
         checkpoint_id: isize,
         callstack_option: Option<Vec<u64>>,
     ) -> Result<()> {
-        use std::collections::hash_map::Entry;
-        macro_rules! pmem_image_entry {
-            ($image: expr, $store_last: expr) => {{
-                let image = $image;
-                let store_last = $store_last;
-                let hash = CrashImageHash::new(image.hash().into());
-                if store_last {
-                    self.last_pmem_hash = Some(hash);
-                }
-                let combohash = ComboCrashImageHash::new(Some(hash), self.last_nvme_hash);
-                let path = self.crash_image_path(&hash, ImageType::Pmem);
-                match self.crash_images.entry(combohash) {
-                    Entry::Vacant(e) => {
-                        image.persist(&mut File::create(path)?)?;
-                        e.insert(ComboCrashImage::new(combohash.clone()))
+        if let CrashImageGenerator::FailurePointTree = self.generator_options.algorithm {
+            match callstack_option {
+                Some(callstack) => {
+                    // Check and bail our trace has no callstack at all
+                    if callstack.len() == 0 {
+                        bail!("trace.bin does not contain a stacktrace. Aborting!");
                     }
-                    // the closure will never be called, it just makes the borrow checker happy
-                    e => e.or_insert_with(|| ComboCrashImage::new(combohash.clone())),
+                    // give the stack a common root (0)
+                    let zero_vec = FailurePointTree::get_zero_vec(callstack);
+                    if !self.failure_point_tree.add(&zero_vec, zero_vec.len()) {
+                        // This specific callstack is already included, skip
+                        return Ok(());
+                    }
                 }
-            }};
+                _ => (), // "Hypercalls" provide a "None" callstack, always insert them
+            }
         }
 
-        macro_rules! nvme_image_entry {
-            ($data: expr, $store_last: expr) => {{
-                let data = $data;
-                let store_last = $store_last;
-                let hash = CrashImageHash::new(blake3::hash(data));
-                if store_last {
-                    self.last_nvme_hash = Some(hash);
-                }
-                let combohash = ComboCrashImageHash::new(self.last_pmem_hash, Some(hash));
-                let path = self.crash_image_path(&hash, ImageType::Nvme);
-                match self.crash_images.entry(combohash) {
-                    Entry::Vacant(e) => {
-                        // Todo: Adapt to NVMe file storage
-                        let mut file = File::create(path.clone())?;
-                        file.write_all(data).context("could not dump NVMe image")?;
-                        (true, e.insert(ComboCrashImage::new(combohash.clone())))
-                    }
-                    // the closure will never be called, it just makes the borrow checker happy
-                    e => (
-                        false,
-                        e.or_insert_with(|| ComboCrashImage::new(combohash.clone())),
-                    ),
-                }
-            }};
+        // First, generate the basic images.
+        let (pm_no_writes, pm_fully_persisted) =
+            self.generate_pmem_images(fence_id, pmem_mem, checkpoint_id)?;
+        let (nvme_no_writes, nvme_fully_persisted) =
+            self.generate_nvme_images(fence_id, nvme_device, checkpoint_id)?;
+
+        // We might need a fully persisted combo image for the reads heuristic.
+        let fully_persisted_img_hash = if let Some(img) = &pm_fully_persisted {
+            let combo = ComboCrashImage::combine(
+                Some(img),
+                nvme_fully_persisted.as_ref().or(nvme_no_writes.as_ref()),
+            );
+            let hash = combo.hash.clone();
+            self.insert_crash_image_metadata(combo);
+            Some(hash)
+        } else {
+            None
+        };
+
+        let mut pm_images = Vec::new();
+        if let Some(img) = pm_no_writes {
+            pm_images.push(img);
+        }
+        if let Some(img) = pm_fully_persisted {
+            pm_images.push(img);
         }
 
+        let mut nvme_images = Vec::new();
+        if let Some(img) = nvme_no_writes {
+            nvme_images.push(img);
+        }
+        if let Some(img) = nvme_fully_persisted {
+            nvme_images.push(img);
+        }
+
+        // Depending on the type of fence, generate subsets.
         match crash_image_type {
             ImageType::Pmem => {
-                if let CrashImageGenerator::FailurePointTree = self.generator_options.algorithm {
-                    match callstack_option {
-                        Some(callstack) => {
-                            // Check and bail our trace has no callstack at all
-                            if callstack.len() == 0 {
-                                bail!("trace.bin does not contain a stacktrace. Aborting!");
-                            }
-                            // give the stack a common root (0)
-                            let zero_vec = FailurePointTree::get_zero_vec(callstack);
-                            if !self.failure_point_tree.add(&zero_vec, zero_vec.len()) {
-                                // This specific callstack is already included, skip
-                                return Ok(());
-                            }
-                        }
-                        _ => (), // "Hypercalls" provide a "None" callstack, always insert them
-                    }
-                }
-
-                let no_writes = pmem_mem.dirty_lines.is_empty();
-
-                // At each relevant fence, create crash images:
-                // 1. with no pending writes persisted
-                pmem_image_entry!(&pmem_mem.image, false)
-                    .originating_crashes
-                    .push(CrashMetadata {
-                        fence_id,
-                        persistence_type: if no_writes {
-                            CrashPersistenceType::NoWrites
-                        } else {
-                            CrashPersistenceType::NothingPersisted
-                        },
-                        checkpoint_id,
-                    });
-
-                // At a checkpoint, we create images even if there are no pending writes.
-                // Skip computing the other images and running the heuristic in this case.
-                if no_writes {
-                    return Ok(());
-                }
-
-                // 2. with all pending writes persisted
-                let mut fully_persisted_mem = pmem_mem.try_clone()?;
-                fully_persisted_mem.persist_unpersisted();
-                let fully_persisted_img = pmem_image_entry!(&fully_persisted_mem.image, true);
-                fully_persisted_img.originating_crashes.push(CrashMetadata {
-                    fence_id,
-                    persistence_type: CrashPersistenceType::FullyPersisted {
-                        persisted_lines: pmem_mem.dirty_lines.keys().copied().collect(),
-                        include_nt: if pmem_mem.dirty_lines.values().any(|l| l.has_nt_stores()) {
-                            IncludeNT::Full
-                        } else {
-                            IncludeNT::None
-                        },
-                    },
-                    checkpoint_id,
-                });
-                let fully_persisted_img_hash = fully_persisted_img.hash;
-
                 // 3. with subsets chosen randomly or by heuristic
                 let do_subsets = match self.generator_options.algorithm {
                     CrashImageGenerator::Heuristic | CrashImageGenerator::None => true,
                     // Failure Point Tree handling has been done before, so there's nothing to do here
                     CrashImageGenerator::FailurePointTree => false,
                 };
-                if do_subsets {
+                if do_subsets && fully_persisted_img_hash.is_some() {
+                    let fully_persisted_img_hash = fully_persisted_img_hash.unwrap();
                     let include_lines =
                         if let CrashImageGenerator::Heuristic = self.generator_options.algorithm {
                             self.reads_heuristic(fence_id, &fully_persisted_img_hash, pmem_mem)?
                         } else {
                             // Without heuristic, consider all modified lines.
-                            fully_persisted_img.set_pmem_heuristic(HeuristicState::AllConsidered);
+                            self.crash_images
+                                .get_mut(&fully_persisted_img_hash)
+                                .unwrap()
+                                .heuristic = HeuristicState::AllConsidered;
                             AccessedMemory::from_lines(pmem_mem.dirty_lines.keys().copied())
                         };
                     // Do we have any unpersisted reads?
@@ -1100,17 +1196,23 @@ impl GenericCrashImageGenerator {
                         let mut rng = self.rng.clone();
                         {
                             let yield_image = |image: &MemoryImageMmap,
-                                               persistence_types: Vec<CrashPersistenceType>|
+                                               persistence_types: Vec<PMCrashPersistenceType>|
                              -> Result<()> {
-                                let entry = pmem_image_entry!(image, false);
+                                let hash = self.write_pmem_image(image)?;
+                                let mut img = ComboCrashImage::new(ComboCrashImageHash {
+                                    pmem: Some(hash),
+                                    nvme: None,
+                                });
                                 for persistence_type in persistence_types {
-                                    entry.originating_crashes.push(CrashMetadata {
+                                    img.originating_crashes.push(CrashMetadata {
                                         fence_id,
-                                        persistence_type,
+                                        pm_persistence_type: persistence_type,
+                                        nvme_persistence_type: NVMeCrashPersistenceType::None,
                                         checkpoint_id,
                                     });
                                 }
-                                heuristic_images.insert(entry.hash);
+                                heuristic_images.insert(img.hash);
+                                pm_images.push(img);
                                 Ok(())
                             };
                             pmem_mem.generate_crash_images(
@@ -1128,9 +1230,7 @@ impl GenericCrashImageGenerator {
                             .crash_images
                             .get_mut(&fully_persisted_img_hash)
                             .unwrap()
-                            .get_pmem_heuristic()
-                            .context("Crash Image Combo has no PMEM image")
-                            .unwrap()
+                            .heuristic
                         {
                             *imgs = HashSet::from_iter(imgs.iter().copied())
                                 .union(&heuristic_images)
@@ -1141,45 +1241,46 @@ impl GenericCrashImageGenerator {
                 }
             }
             ImageType::Nvme => {
-                let nothing_persisted_data = nvme_device.generate_nothing_persisted_data();
-                let (nothing_persisted_inserted, nothing_persisted_image) =
-                    nvme_image_entry!(nothing_persisted_data.as_slice(), false);
-
-                nothing_persisted_image
-                    .originating_crashes
-                    .push(CrashMetadata {
-                        fence_id,
-                        persistence_type: CrashPersistenceType::NothingPersisted,
-                        checkpoint_id,
-                    });
-
-                let everything_persisted_data = nvme_device.generate_everything_persisted_data();
-                let (everything_persisted_inserted, everything_persisted_image) =
-                    nvme_image_entry!(everything_persisted_data.as_slice(), false);
-
-                everything_persisted_image
-                    .originating_crashes
-                    .push(CrashMetadata {
-                        fence_id,
-                        persistence_type: CrashPersistenceType::FullyPersisted {
-                            persisted_lines: nvme_device.get_unpersisted_content_addr(),
-                            include_nt: IncludeNT::None,
-                        },
-                        checkpoint_id,
-                    });
-
-                if nothing_persisted_inserted || everything_persisted_inserted {
+                if !nvme_device.unpersisted_content.is_empty() {
                     let random_data = nvme_device.generate_random_data(&mut self.rng);
 
                     for vec in random_data {
-                        let (_, random_image) = nvme_image_entry!(vec.as_slice(), false);
-                        random_image.originating_crashes.push(CrashMetadata {
+                        let hash = self.write_nvme_image(&vec)?;
+                        let mut img = ComboCrashImage::new(ComboCrashImageHash {
+                            pmem: None,
+                            nvme: Some(hash),
+                        });
+                        img.originating_crashes.push(CrashMetadata {
                             fence_id,
-                            persistence_type: CrashPersistenceType::NVMeRandomImage,
+                            pm_persistence_type: PMCrashPersistenceType::None,
+                            nvme_persistence_type: NVMeCrashPersistenceType::NVMeRandomImage,
                             checkpoint_id,
                         });
+                        nvme_images.push(img);
                     }
                 }
+            }
+        }
+
+        // Combine PM and NVMe crash images.
+        let mut pm_images_ref: Vec<Option<&ComboCrashImage>> =
+            pm_images.iter().map(|img| Some(img)).collect();
+        if pm_images_ref.is_empty() {
+            pm_images_ref.push(None);
+        }
+        let mut nvme_images_ref: Vec<Option<&ComboCrashImage>> =
+            nvme_images.iter().map(|img| Some(img)).collect();
+        if nvme_images_ref.is_empty() {
+            nvme_images_ref.push(None);
+        }
+
+        for (pm, nvme) in pm_images_ref.into_iter().cartesian_product(nvme_images_ref) {
+            let combo = ComboCrashImage::combine(pm, nvme);
+            if fully_persisted_img_hash
+                .map(|h| h != combo.hash)
+                .unwrap_or(true)
+            {
+                self.insert_crash_image_metadata(combo);
             }
         }
 
@@ -1285,7 +1386,7 @@ impl GenericCrashImageGenerator {
                                 == Some(last_hypercall_checkpoint)
                         {
                             if self.vm_config.vm.run_on_pmem {
-                                self.insert_crash_image(
+                                self.insert_crash_images(
                                     id,
                                     ImageType::Pmem,
                                     &mut replayer_pmem_mem.borrow_mut(),
@@ -1295,7 +1396,7 @@ impl GenericCrashImageGenerator {
                                 )?;
                             }
                             if self.vm_config.vm.run_on_nvme {
-                                self.insert_crash_image(
+                                self.insert_crash_images(
                                     id,
                                     ImageType::Nvme,
                                     &mut replayer_pmem_mem.borrow_mut(),
@@ -1325,7 +1426,7 @@ impl GenericCrashImageGenerator {
                             if pmem_current_writes
                                 && within_checkpoint_range(last_hypercall_checkpoint)
                             {
-                                self.insert_crash_image(
+                                self.insert_crash_images(
                                     id,
                                     ImageType::Pmem,
                                     &mut replayer_pmem_mem.borrow_mut(),
@@ -1341,7 +1442,7 @@ impl GenericCrashImageGenerator {
                     PmemTraceEntry::Fence { metadata, .. } => {
                         if pmem_current_writes && within_checkpoint_range(last_hypercall_checkpoint)
                         {
-                            self.insert_crash_image(
+                            self.insert_crash_images(
                                 id,
                                 ImageType::Pmem,
                                 &mut replayer_pmem_mem.borrow_mut(),
@@ -1371,7 +1472,7 @@ impl GenericCrashImageGenerator {
                     NvmeTraceEntry::Flush => {
                         if nvme_current_writes && within_checkpoint_range(last_hypercall_checkpoint)
                         {
-                            self.insert_crash_image(
+                            self.insert_crash_images(
                                 id,
                                 ImageType::Nvme,
                                 &mut replayer_pmem_mem.borrow_mut(),
