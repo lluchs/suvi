@@ -5,14 +5,11 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use colored::Colorize;
-use futures_executor::{ThreadPool, ThreadPoolBuilder};
 use itertools::Itertools;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-extern crate alloc;
-use alloc::sync::Arc;
+use threadpool::ThreadPool;
 use vinter_common::trace::PmemTraceEntry;
 
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, Sender};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -133,8 +130,7 @@ fn pad_lines(s: &str, n: usize) -> String {
         .join("\n")
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
@@ -323,11 +319,7 @@ async fn main() -> Result<()> {
 
             let realthreads = threads.unwrap_or_else(|| num_cpus::get());
             let real_out_dir = output_dir.unwrap_or(PathBuf::from("."));
-            let pool = ThreadPoolBuilder::new()
-                .pool_size(realthreads)
-                .create()
-                .unwrap();
-            let poolguard = Arc::new(Semaphore::new(realthreads));
+            let pool = ThreadPool::new(realthreads);
             let (tx, rx) = channel();
 
             let shared_cov_dir = cov_dir;
@@ -340,19 +332,16 @@ async fn main() -> Result<()> {
                 let shared_cov_dir = shared_cov_dir.clone();
                 let tech_config = tech_config.clone();
                 let generator_options = generator_options.clone();
-                let localguard = poolguard.clone();
                 let localpool = pool.clone();
-                let permit = poolguard.clone().acquire_owned().await.unwrap();
 
-                pool.spawn_ok(async move {
-                    let result = run_test_combined(
+                pool.execute(move || {
+                    run_test_combined(
+                        txc,
                         vm_config,
                         single_test,
                         real_out_dir,
                         shared_cov_dir,
                         localpool,
-                        localguard,
-                        permit,
                         json,
                         kernel_stacktrace,
                         verbose,
@@ -361,9 +350,7 @@ async fn main() -> Result<()> {
                         rerun_config,
                         tech_config,
                         qemu_tracer,
-                    )
-                    .await;
-                    txc.send(result).expect("send failed!");
+                    );
                 });
             }
 
@@ -375,14 +362,13 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn run_test_combined(
+fn run_test_combined(
+    tx: Sender<Result<GenericCrashImageGenerator>>,
     vm_config: PathBuf,
     test_config: PathBuf,
     output_dir: PathBuf,
     cov_dir: Option<PathBuf>,
     pool: ThreadPool,
-    poolguard: Arc<Semaphore>,
-    permit: OwnedSemaphorePermit,
     json: bool,
     kernel_stacktrace: bool,
     verbose: bool,
@@ -391,7 +377,7 @@ async fn run_test_combined(
     rerun_config: PartialRerunConfig,
     tech_config: String,
     qemu_tracer: bool,
-) -> Result<GenericCrashImageGenerator> {
+) {
     let vm = vm_config.file_stem().unwrap().to_str().unwrap().to_string();
     let result = run_test1(
         vm_config,
@@ -405,18 +391,12 @@ async fn run_test_combined(
         rerun_config,
         qemu_tracer,
     );
-    drop(permit);
-    run_test2(
-        result,
-        rerun_config,
-        json,
-        verbose,
-        vm,
-        tech_config,
-        &pool,
-        &poolguard,
-    )
-    .await
+    // The second stage manages parallel state extraction on the pool itself.
+    // Run on independent threads to avoid blocking the pool.
+    std::thread::spawn(move || {
+        let result = run_test2(result, rerun_config, json, verbose, vm, tech_config, &pool);
+        tx.send(result).expect("send stage 2 result");
+    });
 }
 
 fn run_test1(
@@ -508,7 +488,7 @@ fn run_test1(
     ))
 }
 
-async fn run_test2(
+fn run_test2(
     t1_result: Result<(
         GenericCrashImageGenerator,
         PathBuf,
@@ -522,7 +502,6 @@ async fn run_test2(
     vm: String,
     tech_config: String,
     pool: &ThreadPool,
-    poolguard: &Arc<Semaphore>,
 ) -> Result<GenericCrashImageGenerator> {
     let (
         mut gen,
@@ -536,13 +515,11 @@ async fn run_test2(
         if !json {
             println!("Extracting semantic states...");
         }
-        gen.extract_semantic_states(pool, poolguard)
-            .await
-            .context(format!(
-                "semantic state extraction for {} on {} failed",
-                vm,
-                test.file_stem().unwrap().to_str().unwrap().to_string()
-            ))?;
+        gen.extract_semantic_states(pool).context(format!(
+            "semantic state extraction for {} on {} failed",
+            vm,
+            test.file_stem().unwrap().to_str().unwrap().to_string()
+        ))?;
     }
 
     let now = Instant::now();

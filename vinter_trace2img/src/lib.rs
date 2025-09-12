@@ -12,11 +12,9 @@ use std::rc::Rc;
 use std::str::FromStr;
 use std::time::Instant;
 use tempdir::TempDir;
+use threadpool::ThreadPool;
 
-use futures_executor::ThreadPool;
-use std::sync::Arc;
 use tempfile::NamedTempFile;
-use tokio::sync::Semaphore;
 use vinter_common::trace::{NvmeTraceEntry, PmemTraceEntry};
 use vinter_common::{
     ComboCrashImage, ComboCrashImageHash, CrashImageHash, NVMeCrashPersistenceType,
@@ -1571,11 +1569,7 @@ impl GenericCrashImageGenerator {
     }
 
     /// Extract the semantic state of each crash image.
-    pub async fn extract_semantic_states(
-        &mut self,
-        pool: &ThreadPool,
-        poolguard: &Arc<Semaphore>,
-    ) -> Result<()> {
+    pub fn extract_semantic_states(&mut self, pool: &ThreadPool) -> Result<()> {
         // Make sure that PANDA has booted the VM before.
         self.ensure_boot_snapshot()?;
 
@@ -1586,8 +1580,6 @@ impl GenericCrashImageGenerator {
         let mut states = HashMap::new();
         for (image_hash, image) in &self.crash_images {
             let tx = tx.clone();
-            let localguard = poolguard.clone();
-            let permit = localguard.acquire_owned().await.unwrap();
 
             let crashimage_hash = image_hash.clone();
 
@@ -1625,7 +1617,7 @@ impl GenericCrashImageGenerator {
                     None
                 };
 
-                pool.spawn_ok(async move {
+                pool.execute(move || {
                     let out: Result<(SemanticState, Option<TempDir>)> = run_qemu_state_extractor(
                         state_work_dir,
                         vm_config_path,
@@ -1638,14 +1630,13 @@ impl GenericCrashImageGenerator {
                     );
 
                     tx.send((crashimage_hash, out)).expect("failed!");
-                    drop(permit);
                 });
             } else {
                 let tmp_image = create_tmp_image(self.output_dir.join("img.qcow2"))?;
                 let (state_file_path, trace_path, child, covext_dir) =
                     self.run_panda_state_extractor(image, tmp_image.path())?;
 
-                pool.spawn_ok(async move {
+                pool.execute(move || {
                     let out: Result<(SemanticState, Option<TempDir>)> =
                         finish_panda_state_extractor(
                             state_file_path,
@@ -1656,7 +1647,6 @@ impl GenericCrashImageGenerator {
                         );
 
                     tx.send((crashimage_hash, out)).expect("failed!");
-                    drop(permit);
                 });
             };
         }
