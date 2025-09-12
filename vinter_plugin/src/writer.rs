@@ -58,9 +58,9 @@ fn write_entry<W: Write>(entry: TraceEntry, dst: &mut W) {
     // if cfg!(vinter_trace_debug = "entry") {
     //     println!("{:?}", entry);
     // } else {
-        entry
-            .encode_into_std_write(dst)
-            .expect("failed encoding trace entry");
+    entry
+        .encode_into_std_write(dst)
+        .expect("failed encoding trace entry");
     // }
 }
 
@@ -142,10 +142,7 @@ impl<W: Write> TraceQueue<W> {
                     (*info).dbs = dbs;
                 }
             }
-            TraceMessage::DmaBlkRead {
-                dbs,
-                length,
-            } => {
+            TraceMessage::DmaBlkRead { dbs, length } => {
                 if let Some(info) = self.consolidate.iter().find(|x| x.dbs == dbs) {
                     match self.queue.get_mut(self.queue_index(info.id)).unwrap() {
                         TraceEntry::Nvme {
@@ -162,11 +159,7 @@ impl<W: Write> TraceQueue<W> {
                     }
                 }
             }
-            TraceMessage::DmaBlkWrite {
-                dbs,
-                length,
-                data,
-            } => {
+            TraceMessage::DmaBlkWrite { dbs, length, data } => {
                 if let Some(info) = self.consolidate.iter().find(|x| x.dbs == dbs) {
                     match self.queue.get_mut(self.queue_index(info.id)).unwrap() {
                         TraceEntry::Nvme {
@@ -229,7 +222,7 @@ pub fn writer_main<W: Write>(
                 // }
             }
             recv(done_recv) -> _ => {
-                println!("vinter_plugin: writer thread shut down");
+                eprintln!("vinter_plugin: writer thread shut down");
                 if q.queue.len() > 0 {
                     panic!("writer thread quit with queue non-empty");
                 }

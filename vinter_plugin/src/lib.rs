@@ -1,10 +1,10 @@
 use core::ffi;
-use std::io::BufWriter;
 use crossbeam_channel::Sender;
 use enumset::EnumSet;
 use iced_x86::{Decoder, DecoderOptions, Mnemonic};
 use lazy_static::lazy_static;
-use std::fs::{OpenOptions, File};
+use std::fs::{File, OpenOptions};
+use std::io::BufWriter;
 use std::mem;
 use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -204,9 +204,7 @@ extern "C" fn my_vcpu_mem_cb(
                 metadata: Metadata::default(),
             }));
         }
-        UserdataMem::ReadWrite {
-            nt: is_nt,
-        } => {
+        UserdataMem::ReadWrite { nt: is_nt } => {
             let is_store = unsafe { qp::qemu_plugin_mem_is_store(info) };
             if (is_store && should_trace(TraceOption::PmemWrite))
                 || (!is_store && should_trace(TraceOption::PmemRead))
@@ -341,9 +339,7 @@ fn hook_insn(insn: *mut qp::QemuPluginInsn) {
         | Mnemonic::Movntps
         | Mnemonic::Movntq
         | Mnemonic::Movntsd
-        | Mnemonic::Movntss => {
-            trace_rw.then(|| Box::new(UserdataMem::ReadWrite { nt: true }))
-        }
+        | Mnemonic::Movntss => trace_rw.then(|| Box::new(UserdataMem::ReadWrite { nt: true })),
         _ => trace_rw.then(|| Box::new(UserdataMem::ReadWrite { nt: false })),
     };
 
@@ -376,7 +372,7 @@ fn initialize_pmem_area() {
     let mut data = match &conf.pmem_base_image_path {
         Some(path) => {
             if !get_conf().is_json_output {
-                println!("vinter_plugin: initialize pmem from file {}", path);
+                eprintln!("vinter_plugin: initialize pmem from file {}", path);
             }
             let content = std::fs::read(path).unwrap();
             if content.len() != conf.pmem_len as usize {
@@ -386,7 +382,7 @@ fn initialize_pmem_area() {
         }
         None => {
             if !get_conf().is_json_output {
-                println!("vinter_plugin: initialize pmem as zero");
+                eprintln!("vinter_plugin: initialize pmem as zero");
             }
             vec![0u8; conf.pmem_len as usize]
         }
@@ -402,7 +398,7 @@ fn initialize_pmem_area() {
         )
     };
     if !get_conf().is_json_output {
-        println!("vinter_plugin: pmem initialized");
+        eprintln!("vinter_plugin: pmem initialized");
     }
 }
 
@@ -431,13 +427,13 @@ fn write_pmem_area_to_file() {
     match &conf.pmem_base_image_path {
         Some(path) => {
             if !get_conf().is_json_output {
-                println!("vinter_plugin: write pmem to file {}", path);
+                eprintln!("vinter_plugin: write pmem to file {}", path);
             }
             std::fs::write(path, data).unwrap();
         }
         None => {
             if !get_conf().is_json_output {
-                println!("vinter_plugin: pmem not written to file");
+                eprintln!("vinter_plugin: pmem not written to file");
             }
         }
     }
@@ -554,7 +550,8 @@ pub extern "C" fn qemu_plugin_install(
     let pipe_in = OpenOptions::new()
         .write(true)
         .append(true)
-        .open(&format!("{}.in", conf.trace_pipe)).unwrap();
+        .open(&format!("{}.in", conf.trace_pipe))
+        .unwrap();
     let pipe_writer = BufWriter::new(pipe_in);
 
     unsafe { CONFIG.set(conf).expect("could not set config") };
