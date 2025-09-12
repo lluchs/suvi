@@ -160,7 +160,7 @@ impl TraceVM {
             println!("Pipes opened, Path: {}", trace_config.pipe_path());
         }
 
-        pipe.wait_for(b"/bin/sh: can't access tty; job control turned off")
+        pipe.wait_for(b"can't access tty; job control turned off")
             .unwrap_or_else(|_| {
                 panic!(
                     "Pipe {} did not receive expected startup message, aborting...",
