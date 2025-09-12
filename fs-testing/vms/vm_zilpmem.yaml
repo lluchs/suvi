@@ -7,7 +7,7 @@ commands:
   # Recovery: Import pool read-write to allow replay, then mount dataset read-only. 
   recovery_cmd: 'echo 1 > /proc/sys/kernel/printk && echo 1 > /sys/module/zfs/parameters/zfs_zil_pmem_prb_ncommitters && zpool import testpool && mount -t zfs -oro testpool /mnt && ls -lah /mnt && fs-dump --contents /mnt > /dev/null'
   # reduce linux console level to prevent garbage in the output
-  dump_cmd_prefix: 'echo 1 > /proc/sys/kernel/printk && echo 1 > /sys/module/zfs/parameters/zfs_zil_pmem_prb_ncommitters && zpool import testpool && mount -t zfs -oro testpool /mnt && fs-dump --contents /mnt && umount /mnt && mount -t zfs testpool /mnt'
+  dump_cmd_prefix: 'echo 1 > /proc/sys/kernel/printk && echo 1 > /sys/module/zfs/parameters/zfs_zil_pmem_prb_ncommitters && zpool import testpool && mount -t zfs -oro testpool /mnt && FS_DUMP_SKIP_TIMESTAMPS=1 fs-dump --contents /mnt && umount /mnt && mount -t zfs testpool /mnt'
 vm:
   # Create two consecutive PMEM devices for the ZFS pool and the ZIL.
   pmem_start: 536870912 # 512 * 2**20

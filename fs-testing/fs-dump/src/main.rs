@@ -27,6 +27,30 @@ struct FileAttrs {
     st_ctim_nsec: i64,
 }
 
+trait SkipVal {
+    fn skip() -> Self;
+}
+
+impl SkipVal for u64 {
+    fn skip() -> Self {
+        u64::MAX
+    }
+}
+
+impl SkipVal for i64 {
+    fn skip() -> Self {
+        -1
+    }
+}
+
+fn value_or_skip<T: SkipVal>(val: T, skip: bool) -> T {
+    if skip {
+        T::skip()
+    } else {
+        val
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (path, dump_contents) = match args.len() {
@@ -38,6 +62,9 @@ fn main() {
         }
     };
     let skip_blocks = std::env::var("FS_DUMP_SKIP_BLOCKS")
+        .map(|v| !v.is_empty())
+        .unwrap_or(false);
+    let skip_timestamps = std::env::var("FS_DUMP_SKIP_TIMESTAMPS")
         .map(|v| !v.is_empty())
         .unwrap_or(false);
     let mut result = BTreeMap::new();
@@ -79,17 +106,13 @@ fn main() {
                 st_uid: metadata.uid(),
                 st_gid: metadata.gid(),
                 st_size: metadata.size(),
-                st_blocks: if skip_blocks {
-                    u64::MAX
-                } else {
-                    metadata.blocks()
-                },
-                st_atim_sec: metadata.atime(),
-                st_atim_nsec: metadata.atime_nsec(),
-                st_mtim_sec: metadata.mtime(),
-                st_mtim_nsec: metadata.mtime_nsec(),
-                st_ctim_sec: metadata.ctime(),
-                st_ctim_nsec: metadata.ctime_nsec(),
+                st_blocks: value_or_skip(metadata.blocks(), skip_blocks),
+                st_atim_sec: value_or_skip(metadata.atime(), skip_timestamps),
+                st_atim_nsec: value_or_skip(metadata.atime_nsec(), skip_timestamps),
+                st_mtim_sec: value_or_skip(metadata.mtime(), skip_timestamps),
+                st_mtim_nsec: value_or_skip(metadata.mtime_nsec(), skip_timestamps),
+                st_ctim_sec: value_or_skip(metadata.ctime(), skip_timestamps),
+                st_ctim_nsec: value_or_skip(metadata.ctime_nsec(), skip_timestamps),
             },
         );
     }
