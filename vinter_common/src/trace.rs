@@ -214,7 +214,7 @@ impl TraceOption {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct QEMUBeginWhere {
     all: bool,
     pmem_read: bool,
@@ -359,7 +359,7 @@ impl QEMUBeginWhere {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct TcgPluginConfig {
     pub pmem_start: u64,
     pub pmem_len: u64,

@@ -6,7 +6,7 @@ use lazy_static::lazy_static;
 use std::fs::{File, OpenOptions};
 use std::io::BufWriter;
 use std::mem;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, RwLock};
 use std::thread::JoinHandle;
 
 use vinter_common::trace::{
@@ -59,11 +59,8 @@ lazy_static! {
     static ref HAVE_PMEM_INIT: Mutex<bool> = Mutex::new(false);
 
     static ref WRITER_THREAD: Mutex<Option<WriterThread>> = Mutex::new(None);
-}
-static mut CONFIG: OnceLock<TcgPluginConfig> = OnceLock::new();
-
-fn get_conf() -> &'static TcgPluginConfig {
-    unsafe { &CONFIG.get().unwrap() }
+    static ref CONFIG: RwLock<TcgPluginConfig> = RwLock::new(TcgPluginConfig::default());
+    static ref BEGIN_WHERE: Mutex<QEMUBeginWhere> = Mutex::new(QEMUBeginWhere::default());
 }
 
 fn send_msg(msg: TraceMessage) {
@@ -77,11 +74,11 @@ fn send_msg(msg: TraceMessage) {
         .expect("failed send to writer thread");
 }
 
-fn should_trace(opt: TraceOption) -> bool {
-    if get_conf().trace_what.contains(opt) {
-        return unsafe { CONFIG.get_mut().unwrap().begin_where.should_trace(opt) };
+fn should_trace(conf: &TcgPluginConfig, opt: TraceOption) -> bool {
+    if conf.trace_what.contains(opt) {
+        BEGIN_WHERE.lock().unwrap().should_trace(opt)
     } else {
-        return false;
+        false
     }
 }
 
@@ -118,7 +115,7 @@ extern "C" fn my_vcpu_mem_cb(
     vaddr: u64,
     userdata: *mut ffi::c_void,
 ) {
-    let conf = get_conf();
+    let conf = CONFIG.read().unwrap();
 
     let u: &UserdataMem = unsafe { &*(userdata as *const UserdataMem) };
 
@@ -159,7 +156,7 @@ extern "C" fn my_vcpu_mem_cb(
             value = 0;
         }
 
-        if should_trace(TraceOption::Hypercall) {
+        if should_trace(&conf, TraceOption::Hypercall) {
             send_msg(TraceMessage::Hypercall {
                 action: action.to_string(),
                 value,
@@ -206,8 +203,8 @@ extern "C" fn my_vcpu_mem_cb(
         }
         UserdataMem::ReadWrite { nt: is_nt } => {
             let is_store = unsafe { qp::qemu_plugin_mem_is_store(info) };
-            if (is_store && should_trace(TraceOption::PmemWrite))
-                || (!is_store && should_trace(TraceOption::PmemRead))
+            if (is_store && should_trace(&conf, TraceOption::PmemWrite))
+                || (!is_store && should_trace(&conf, TraceOption::PmemRead))
             {
                 let nb = unsafe { 1usize << qp::qemu_plugin_mem_size_shift(info) };
                 let mut buf: Vec<u8> = Vec::with_capacity(nb);
@@ -249,6 +246,7 @@ extern "C" fn my_vcpu_mem_cb(
 // branching inside the callbacks
 
 fn hook_insn(insn: *mut qp::QemuPluginInsn) {
+    let conf = CONFIG.read().unwrap();
     let data = unsafe {
         let dataptr = qp::qemu_plugin_insn_data(insn) as *const u8;
         let datasize = qp::qemu_plugin_insn_size(insn);
@@ -287,16 +285,18 @@ fn hook_insn(insn: *mut qp::QemuPluginInsn) {
     let disas = decoded_insn.to_string();
 
     let maybe_exec_udat = match decoded_insn.mnemonic() {
-        Mnemonic::Wbinvd => should_trace(TraceOption::PmemFlush).then(|| {
+        Mnemonic::Wbinvd => should_trace(&conf, TraceOption::PmemFlush).then(|| {
             Box::new(UserdataExec::Wbinvd {
                 disas: disas.clone(),
             })
         }),
-        Mnemonic::Mfence | Mnemonic::Sfence => should_trace(TraceOption::PmemFence).then(|| {
-            Box::new(UserdataExec::Fence {
-                disas: disas.clone(),
+        Mnemonic::Mfence | Mnemonic::Sfence => {
+            should_trace(&conf, TraceOption::PmemFence).then(|| {
+                Box::new(UserdataExec::Fence {
+                    disas: disas.clone(),
+                })
             })
-        }),
+        }
         _ => None,
     };
 
@@ -312,7 +312,8 @@ fn hook_insn(insn: *mut qp::QemuPluginInsn) {
         USERDATA_EXEC_VEC.lock().unwrap().push(exec_udat);
     }
 
-    let trace_rw = should_trace(TraceOption::PmemRead) || should_trace(TraceOption::PmemWrite);
+    let trace_rw =
+        should_trace(&conf, TraceOption::PmemRead) || should_trace(&conf, TraceOption::PmemWrite);
     // we do some filtering of mem events inside the callback, because we don't know at this point (and QEMU is weird)
     let maybe_mem_udat = match decoded_insn.mnemonic() {
         _ if this_is_checkpoint || this_is_status_checkpoint => {
@@ -324,14 +325,12 @@ fn hook_insn(insn: *mut qp::QemuPluginInsn) {
                                                        // for pmem init
             }
         }
-        Mnemonic::Clflush => {
-            should_trace(TraceOption::PmemFlush).then(|| Box::new(UserdataMem::Clflush { disas }))
-        }
-        Mnemonic::Clflushopt => should_trace(TraceOption::PmemFlush)
+        Mnemonic::Clflush => should_trace(&conf, TraceOption::PmemFlush)
+            .then(|| Box::new(UserdataMem::Clflush { disas })),
+        Mnemonic::Clflushopt => should_trace(&conf, TraceOption::PmemFlush)
             .then(|| Box::new(UserdataMem::Clflushopt { disas })),
-        Mnemonic::Clwb => {
-            should_trace(TraceOption::PmemFlush).then(|| Box::new(UserdataMem::Clwb { disas }))
-        }
+        Mnemonic::Clwb => should_trace(&conf, TraceOption::PmemFlush)
+            .then(|| Box::new(UserdataMem::Clwb { disas })),
         Mnemonic::Movntdq
         | Mnemonic::Movntdqa
         | Mnemonic::Movnti
@@ -364,14 +363,14 @@ fn initialize_pmem_area() {
     }
     *have_pmem_init = true;
 
-    let conf = get_conf();
+    let conf = CONFIG.read().unwrap();
     if conf.pmem_len == 0 {
         // no pmem
         return;
     }
     let mut data = match &conf.pmem_base_image_path {
         Some(path) => {
-            if !get_conf().is_json_output {
+            if !conf.is_json_output {
                 eprintln!("vinter_plugin: initialize pmem from file {}", path);
             }
             let content = std::fs::read(path).unwrap();
@@ -381,7 +380,7 @@ fn initialize_pmem_area() {
             content
         }
         None => {
-            if !get_conf().is_json_output {
+            if !conf.is_json_output {
                 eprintln!("vinter_plugin: initialize pmem as zero");
             }
             vec![0u8; conf.pmem_len as usize]
@@ -397,7 +396,7 @@ fn initialize_pmem_area() {
             true,
         )
     };
-    if !get_conf().is_json_output {
+    if !conf.is_json_output {
         eprintln!("vinter_plugin: pmem initialized");
     }
 }
@@ -408,7 +407,7 @@ fn write_pmem_area_to_file() {
         panic!("pmem not initialized");
     }
 
-    let conf = get_conf();
+    let conf = CONFIG.read().unwrap();
     if conf.pmem_len == 0 {
         // no pmem
         return;
@@ -426,13 +425,13 @@ fn write_pmem_area_to_file() {
     };
     match &conf.pmem_base_image_path {
         Some(path) => {
-            if !get_conf().is_json_output {
+            if !conf.is_json_output {
                 eprintln!("vinter_plugin: write pmem to file {}", path);
             }
             std::fs::write(path, data).unwrap();
         }
         None => {
-            if !get_conf().is_json_output {
+            if !conf.is_json_output {
                 eprintln!("vinter_plugin: pmem not written to file");
             }
         }
@@ -554,7 +553,9 @@ pub extern "C" fn qemu_plugin_install(
         .unwrap();
     let pipe_writer = BufWriter::new(pipe_in);
 
-    unsafe { CONFIG.set(conf).expect("could not set config") };
+    // We use a separate lock for begin_where to avoid deadlocks.
+    *BEGIN_WHERE.lock().unwrap() = std::mem::take(&mut conf.begin_where);
+    *CONFIG.write().unwrap() = conf;
 
     // create writer thread
     let (trace_send, trace_recv) = crossbeam_channel::unbounded::<TraceMessage>();
@@ -604,7 +605,7 @@ pub extern "C" fn vinter_trace_pci_nvme_io_cmd(
     _opcode: u8,
     opname: *const ffi::c_char,
 ) {
-    if should_trace(TraceOption::NvmeFlush) {
+    if should_trace(&CONFIG.read().unwrap(), TraceOption::NvmeFlush) {
         unsafe {
             match ffi::CStr::from_ptr(opname).to_str().unwrap() {
                 "NVME_NVM_CMD_FLUSH" => {
@@ -618,7 +619,7 @@ pub extern "C" fn vinter_trace_pci_nvme_io_cmd(
 
 #[no_mangle]
 pub extern "C" fn vinter_trace_pci_nvme_blk_read(req: *const ffi::c_void, offset: u64) {
-    if should_trace(TraceOption::NvmeRead) {
+    if should_trace(&CONFIG.read().unwrap(), TraceOption::NvmeRead) {
         send_msg(TraceMessage::PciNvmeBlkRead {
             req: req as u64,
             offset,
@@ -628,7 +629,7 @@ pub extern "C" fn vinter_trace_pci_nvme_blk_read(req: *const ffi::c_void, offset
 
 #[no_mangle]
 pub extern "C" fn vinter_trace_pci_nvme_blk_write(req: *const ffi::c_void, offset: u64) {
-    if should_trace(TraceOption::NvmeWrite) {
+    if should_trace(&CONFIG.read().unwrap(), TraceOption::NvmeWrite) {
         send_msg(TraceMessage::PciNvmeBlkWrite {
             req: req as u64,
             offset,
@@ -641,7 +642,9 @@ pub extern "C" fn vinter_trace_pci_nvme_enqueue_req_completion(
     req: *const ffi::c_void,
     status: u16,
 ) {
-    if (should_trace(TraceOption::NvmeRead) || should_trace(TraceOption::NvmeWrite)) && status == 0
+    let conf = CONFIG.read().unwrap();
+    if (should_trace(&conf, TraceOption::NvmeRead) || should_trace(&conf, TraceOption::NvmeWrite))
+        && status == 0
     {
         send_msg(TraceMessage::PciNvmeEnqueueReqCompletion { req: req as u64 });
     }
@@ -649,7 +652,7 @@ pub extern "C" fn vinter_trace_pci_nvme_enqueue_req_completion(
 
 #[no_mangle]
 pub extern "C" fn vinter_trace_dma_blk_read(dbs: *const ffi::c_void, _offset: i64, bytes: i64) {
-    if should_trace(TraceOption::NvmeRead) {
+    if should_trace(&CONFIG.read().unwrap(), TraceOption::NvmeRead) {
         send_msg(TraceMessage::DmaBlkRead {
             dbs: dbs as u64,
             length: bytes,
@@ -664,7 +667,7 @@ pub extern "C" fn vinter_trace_dma_blk_write(
     bytes: i64,
     buf: *const ffi::c_void,
 ) {
-    if should_trace(TraceOption::NvmeWrite) {
+    if should_trace(&CONFIG.read().unwrap(), TraceOption::NvmeWrite) {
         let nb: usize = bytes.try_into().unwrap();
         let mut data: Vec<u8> = Vec::with_capacity(nb);
         unsafe {
@@ -681,7 +684,8 @@ pub extern "C" fn vinter_trace_dma_blk_write(
 
 #[no_mangle]
 pub extern "C" fn vinter_trace_dma_blk_io(req: *const ffi::c_void, dbs: *const ffi::c_void) {
-    if should_trace(TraceOption::NvmeRead) || should_trace(TraceOption::NvmeWrite) {
+    let conf = CONFIG.read().unwrap();
+    if should_trace(&conf, TraceOption::NvmeRead) || should_trace(&conf, TraceOption::NvmeWrite) {
         send_msg(TraceMessage::DmaBlkIo {
             req: req as u64,
             dbs: dbs as u64,
