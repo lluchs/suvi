@@ -439,14 +439,10 @@ fn run_test1(
     )?;
 
     if rerun_config.trace {
-        if !json {
-            println!("Tracing command...");
-        }
+        gen.log("Tracing command...");
         gen.trace_pre_failure()
             .context("pre-failure tracing failed")?;
-        if !json {
-            println!("Pre-failure trace finished.");
-        }
+        gen.log("Pre-failure trace finished.");
     }
 
     let mut pmem_fences_with_writes = 0;
@@ -454,9 +450,7 @@ fn run_test1(
     let mut replay_image_missmatches = Vec::new();
 
     if rerun_config.crash_image {
-        if !json {
-            println!("Replaying trace...");
-        }
+        gen.log("Replaying trace...");
 
         (
             pmem_fences_with_writes,
@@ -464,18 +458,16 @@ fn run_test1(
             replay_image_missmatches,
         ) = gen.replay().context("replay failed")?;
 
-        if !json {
-            println!(
+        gen.log(&format!(
                 "Replay finished. {} PMEM {} with writes, {} NVMe flushes with writes, {} crash images, {} warnings",
                 pmem_fences_with_writes,
                 fences_log_text,
                 nvme_flushes_with_writes,
                 gen.crash_images.len(),
                 gen.warnings.len()
-            );
-            for (what, fences) in &gen.warnings {
-                println!("  {:?} x {}", what, fences.len());
-            }
+            ));
+        for (what, fences) in &gen.warnings {
+            gen.log(&format!("  {:?} x {}", what, fences.len()));
         }
     }
 
@@ -512,9 +504,7 @@ fn run_test2(
     ) = t1_result?;
 
     if rerun_config.semantic_state {
-        if !json {
-            println!("Extracting semantic states...");
-        }
+        gen.log("Extracting semantic states...");
         gen.extract_semantic_states(pool).context(format!(
             "semantic state extraction for {} on {} failed",
             vm,
@@ -587,58 +577,57 @@ fn run_test2(
     let output_file = File::create(gen.get_output_dir().join("output.yaml"))?;
     serde_yaml::to_writer(&output_file, &json_data).context("failed writing output.yaml")?;
 
-    if !json {
-        println!(
-            "State extraction finished. {} unique states, {} failed recovery attempts.",
-            gen.semantic_states.len(),
-            gen.get_failed_recovery_count()
-        );
-        if verbose {
-            println!("Durations:");
-            println!(
-                "Trace: {}",
-                if rerun_config.trace {
-                    if !rerun_config.crash_image {
-                        if !rerun_config.semantic_state {
-                            now
-                        } else {
-                            gen.get_timing_start_semantic_state_generation()
-                        }
-                    } else {
-                        gen.get_timing_start_crash_image_generation()
-                    }
-                    .duration_since(gen.get_timing_trace())
-                    .mmss()
-                } else {
-                    "00:00".to_string()
-                },
-            );
-            println!(
-                "Crash Image Generation: {}",
-                if rerun_config.crash_image {
+    gen.log(&format!(
+        "State extraction finished. {} unique states, {} failed recovery attempts.",
+        gen.semantic_states.len(),
+        gen.get_failed_recovery_count()
+    ));
+    if verbose {
+        gen.log("Durations:");
+        gen.log(&format!(
+            "Trace: {}",
+            if rerun_config.trace {
+                if !rerun_config.crash_image {
                     if !rerun_config.semantic_state {
                         now
                     } else {
                         gen.get_timing_start_semantic_state_generation()
                     }
-                    .duration_since(gen.get_timing_start_crash_image_generation())
-                    .mmss()
                 } else {
-                    "00:00".to_string()
-                },
-            );
-            println!(
-                "Semantic State Extraction: {}",
-                gen.get_timing_end_semantic_state_generation()
-                    .duration_since(gen.get_timing_start_semantic_state_generation())
-                    .mmss(),
-            );
-        }
-        println!(
-            "Total Duration: {}",
-            now.duration_since(gen.get_timing_trace()).mmss()
-        );
-    } else {
+                    gen.get_timing_start_crash_image_generation()
+                }
+                .duration_since(gen.get_timing_trace())
+                .mmss()
+            } else {
+                "00:00".to_string()
+            },
+        ));
+        gen.log(&format!(
+            "Crash Image Generation: {}",
+            if rerun_config.crash_image {
+                if !rerun_config.semantic_state {
+                    now
+                } else {
+                    gen.get_timing_start_semantic_state_generation()
+                }
+                .duration_since(gen.get_timing_start_crash_image_generation())
+                .mmss()
+            } else {
+                "00:00".to_string()
+            },
+        ));
+        gen.log(&format!(
+            "Semantic State Extraction: {}",
+            gen.get_timing_end_semantic_state_generation()
+                .duration_since(gen.get_timing_start_semantic_state_generation())
+                .mmss(),
+        ));
+    }
+    gen.log(&format!(
+        "Total Duration: {}",
+        now.duration_since(gen.get_timing_trace()).mmss()
+    ));
+    if json {
         let serialized_json = serde_json::to_string(&json_data).unwrap();
         println!("{}", serialized_json);
     }

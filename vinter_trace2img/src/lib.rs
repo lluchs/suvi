@@ -247,6 +247,7 @@ pub struct GenericCrashImageGenerator {
     vm_config_path: PathBuf,
     vm_config: Config,
     test_config: Test,
+    test_name: String,
     output_dir: PathBuf,
     cov_dir: Option<PathBuf>,
     generator_options: CrashImageGeneratorOptions,
@@ -523,6 +524,7 @@ impl GenericCrashImageGenerator {
             vm_config_path,
             vm_config,
             test_config,
+            test_name: test_name.to_string_lossy().into(),
             output_dir,
             cov_dir,
             generator_options,
@@ -545,6 +547,13 @@ impl GenericCrashImageGenerator {
             timing_start_semantic_state_generation: Instant::now(),
             timing_end_semantic_state_generation: Instant::now(),
         })
+    }
+
+    pub fn log(&self, msg: &str) {
+        writeln!(&self.log, "{}", msg).unwrap_or(());
+        if !self.is_json_output {
+            println!("{}> {}", self.test_name, msg);
+        }
     }
 
     pub fn get_output_dir(&self) -> PathBuf {
@@ -906,10 +915,8 @@ impl GenericCrashImageGenerator {
         let trace_file = File::open(trace_path).context("could not open recovery trace file")?;
         let (success, accessed) = AccessedMemory::from_trace(BufReader::new(trace_file))?;
         if !success {
-            if !self.is_json_output {
-                // Ignore errors here, state extraction will most likely also fail later on.
-                println!("Recovery for crash image {} failed", hash);
-            }
+            // Ignore errors here, state extraction will most likely also fail later on.
+            self.log(&format!("Recovery for crash image {} failed", hash));
             self.failed_recovery_count += 1;
         }
         self.crash_images
@@ -1532,31 +1539,28 @@ impl GenericCrashImageGenerator {
                 final_img.read_to_end(&mut final_mem)?;
                 let final_hash = blake3::hash(&final_mem);
                 if replay_hash != final_hash {
-                    if !self.is_json_output {
-                        println!(
-                            "BUG: replay result does not match {}",
-                            final_path.file_name().unwrap().to_str().unwrap()
-                        );
-                        println!("     replay: {}", replay_hash);
-                        println!("     final:  {}", final_hash);
-                    } else {
-                        replay_image_missmatches.push(format!(
-                            "{}:{}",
-                            final_path.file_name().unwrap().to_str().unwrap(),
-                            final_hash,
-                        ));
-                        replay_image_missmatches.push(format!(
-                            "{}_replay:{}",
-                            final_path.file_name().unwrap().to_str().unwrap(),
-                            replay_hash
-                        ));
-                    }
+                    self.log(&format!(
+                        "BUG: replay result does not match {}",
+                        final_path.file_name().unwrap().to_str().unwrap()
+                    ));
+                    self.log(&format!("     replay: {}", replay_hash));
+                    self.log(&format!("     final:  {}", final_hash));
+                    replay_image_missmatches.push(format!(
+                        "{}:{}",
+                        final_path.file_name().unwrap().to_str().unwrap(),
+                        final_hash,
+                    ));
+                    replay_image_missmatches.push(format!(
+                        "{}_replay:{}",
+                        final_path.file_name().unwrap().to_str().unwrap(),
+                        replay_hash
+                    ));
                 }
             } else {
-                println!(
+                self.log(&format!(
                     "Warning: could not open {} to check replay correctness",
                     final_path.file_name().unwrap().to_str().unwrap()
-                );
+                ));
             }
         }
 
@@ -1587,6 +1591,7 @@ impl GenericCrashImageGenerator {
                 let vm_config_path = self.vm_config_path.clone();
                 let vm_config = self.vm_config.clone();
                 let test_config = self.test_config.clone();
+                let test_name = self.test_name.clone();
                 let is_json = self.is_json_output;
 
                 let pmem_img_path = if self.vm_config.vm.run_on_pmem {
@@ -1622,6 +1627,7 @@ impl GenericCrashImageGenerator {
                         vm_config_path,
                         vm_config,
                         test_config,
+                        test_name,
                         pmem_img_path,
                         nvme_img_path,
                         is_json,
@@ -1733,6 +1739,7 @@ fn run_qemu_state_extractor(
     vm_config_path: PathBuf,
     vm_config: Config,
     test_config: Test,
+    test_name: String,
     pmem_img_path: Option<String>,
     nvme_img_path: Option<String>,
     is_json: bool,
@@ -1765,7 +1772,7 @@ fn run_qemu_state_extractor(
     } else {
         if !is_json {
             // Ignore errors here, state extraction will most likely also fail later on.
-            println!("Recovery for crash image {} failed", &hash);
+            println!("{}> Recovery for crash image {} failed", test_name, &hash);
         }
         b"FAILED"
     };
