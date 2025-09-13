@@ -64,7 +64,7 @@ pub fn trace_vm(
     Pipe::make(&work_dir_config.pipe_path()).expect("Could not create control pipe");
 
     // 3. init vm & wait for startup
-    let mut vm = TraceVM::init(vm_config_path, &vm_config, &work_dir_config, is_json_output);
+    let mut vm = TraceVM::init(vm_config_path, &vm_config, &work_dir_config, is_json_output)?;
 
     // 4. run tests & wait for end
     let text = match trace_type {
@@ -87,9 +87,6 @@ pub fn trace_vm(
         suffix = test_config.dump_cmd_suffix)
         }
     };
-    if !is_json_output {
-        println!("== sh command: {}", text);
-    }
     vm.send(text.as_str()).unwrap();
 
     // 5. shutdown vm

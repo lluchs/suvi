@@ -395,9 +395,6 @@ impl TcgPluginConfig {
             s.push_str(format!(",pmem_base_image_path={}", path).as_str());
         }
         if let Some(trace_what_string) = maybe_trace_what_string {
-            if !self.is_json_output {
-                println!("trace_what_string: {}", trace_what_string);
-            }
             s.push_str(format!(",trace_what={}", trace_what_string).as_str());
         }
         s.push_str(format!(",begin_where={}", self.begin_where.to_string()).as_str());

@@ -1,10 +1,10 @@
 use crate::pipe::Pipe;
 use crate::WorkDir;
+use anyhow::{Context, Result};
 use std::fs::File;
-use std::io::{self, BufWriter};
-use std::os::unix::io::{FromRawFd, IntoRawFd};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use vinter_common::config::Config;
 use vinter_common::trace::{QEMUBeginWhere, TcgPluginConfig, TraceOption};
 extern crate libc;
@@ -15,8 +15,8 @@ const QEMU_SYSTEM_BIN: &str = "qemu-system-x86_64";
 pub struct TraceVM {
     pipe: Pipe,
     process: Child,
-    is_json_output: bool,
     pipe_path: String,
+    io_log_file: File,
 }
 
 fn relative_path(config_dir: &PathBuf, pathstring: &String) -> String {
@@ -40,14 +40,11 @@ impl TraceVM {
         vm_config: &Config,
         trace_config: &WorkDir,
         is_json_output: bool,
-    ) -> Self {
-        if !is_json_output {
-            println!("Create VM");
-        }
-
-        let io_log_file =
-            File::create(&trace_config.io_log_path()).expect("Could not create io log file");
-        let log_file = File::create(&trace_config.log_path()).expect("Could not create log file");
+    ) -> Result<Self> {
+        let mut io_log_file =
+            File::create(&trace_config.io_log_path()).context("Could not create io log file")?;
+        let log_file =
+            File::create(&trace_config.log_path()).context("Could not create log file")?;
 
         let qemu_path: PathBuf = [
             std::env::var_os("QEMU_BIN_DIR").unwrap_or(QEMU_BIN_DIR.into()),
@@ -140,14 +137,11 @@ impl TraceVM {
         // add free-form qemu args
         command.args(vm_config.vm.qemu_args.clone());
 
-        command.stderr(unsafe { Stdio::from_raw_fd(io_log_file.into_raw_fd()) });
+        command.stdout(io_log_file.try_clone()?);
+        command.stderr(io_log_file.try_clone()?);
 
-        if !is_json_output {
-            println!("== Start QEMU VM");
-            println!("{:?}", command);
-        } else {
-            command.stdout(Stdio::null());
-        }
+        writeln!(io_log_file, "== Start QEMU VM").unwrap_or(());
+        writeln!(io_log_file, "{:?}", command).unwrap_or(());
 
         let child = command.spawn().expect("Could not start qemu vm");
 
@@ -156,9 +150,12 @@ impl TraceVM {
         let mut pipe = Pipe::open(&trace_config.pipe_path(), BufWriter::new(log_file))
             .expect("Could not open control pipe");
 
-        if !is_json_output {
-            println!("Pipes opened, Path: {}", trace_config.pipe_path());
-        }
+        writeln!(
+            io_log_file,
+            "Pipes opened, Path: {}",
+            trace_config.pipe_path()
+        )
+        .unwrap_or(());
 
         pipe.wait_for(b"can't access tty; job control turned off")
             .unwrap_or_else(|_| {
@@ -168,16 +165,14 @@ impl TraceVM {
                 );
             });
 
-        if !is_json_output {
-            println!("VM ready");
-        }
+        writeln!(io_log_file, "VM ready").unwrap_or(());
 
-        return Self {
+        return Ok(Self {
             pipe,
             process: child,
-            is_json_output,
             pipe_path: trace_config.pipe_path(),
-        };
+            io_log_file,
+        });
     }
 
     pub fn teardown(&mut self) -> bool {
@@ -188,17 +183,17 @@ impl TraceVM {
 
         let res = self.pipe.wait_for_any(&variants);
 
-        let success = if res.is_err() {
-            if !self.is_json_output {
-                println!(
+        let success = match res {
+            Ok(code) => code == 0,
+            Err(err) => {
+                writeln!(
+                    self.io_log_file,
                     "Pipe {} received error: {:?}, continuing...",
-                    self.pipe_path,
-                    res.as_ref().err().unwrap()
-                );
+                    self.pipe_path, err
+                )
+                .unwrap_or(());
+                false
             }
-            false
-        } else {
-            res.unwrap() == 0
         };
         // make sure we collected all output
         // send SIGTERM for qemu to terminate gracefully
@@ -208,14 +203,13 @@ impl TraceVM {
 
         self.process.wait().expect("Could not collect qemu");
 
-        if !self.is_json_output {
-            println!("== Exit QEMU VM");
-        }
+        writeln!(self.io_log_file, "== Exit QEMU VM").unwrap_or(());
 
         return success;
     }
 
     pub fn send(&mut self, text: &str) -> Result<(), io::Error> {
+        writeln!(self.io_log_file, "== sh command: {}", text).unwrap_or(());
         self.pipe.send(text)
     }
 }
