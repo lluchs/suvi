@@ -22,7 +22,6 @@ pub fn trace_vm(
     vm_config_path: &PathBuf,
     vm_config: Config,
     test_config: Test,
-    is_json_output: bool,
     trace_type: TraceType,
 ) -> Result<bool> {
     // might be a little inefficient, but we can't risk the post recovery to write to NVME.
@@ -64,7 +63,7 @@ pub fn trace_vm(
     Pipe::make(&work_dir_config.pipe_path()).expect("Could not create control pipe");
 
     // 3. init vm & wait for startup
-    let mut vm = TraceVM::init(vm_config_path, &vm_config, &work_dir_config, is_json_output)?;
+    let mut vm = TraceVM::init(vm_config_path, &vm_config, &work_dir_config)?;
 
     // 4. run tests & wait for end
     let text = match trace_type {

@@ -370,9 +370,7 @@ fn initialize_pmem_area() {
     }
     let mut data = match &conf.pmem_base_image_path {
         Some(path) => {
-            if !conf.is_json_output {
-                eprintln!("vinter_plugin: initialize pmem from file {}", path);
-            }
+            eprintln!("vinter_plugin: initialize pmem from file {}", path);
             let content = std::fs::read(path).unwrap();
             if content.len() != conf.pmem_len as usize {
                 panic!("pmem_base_image file has the wrong size");
@@ -380,9 +378,7 @@ fn initialize_pmem_area() {
             content
         }
         None => {
-            if !conf.is_json_output {
-                eprintln!("vinter_plugin: initialize pmem as zero");
-            }
+            eprintln!("vinter_plugin: initialize pmem as zero");
             vec![0u8; conf.pmem_len as usize]
         }
     };
@@ -396,9 +392,7 @@ fn initialize_pmem_area() {
             true,
         )
     };
-    if !conf.is_json_output {
-        eprintln!("vinter_plugin: pmem initialized");
-    }
+    eprintln!("vinter_plugin: pmem initialized");
 }
 
 fn write_pmem_area_to_file() {
@@ -425,15 +419,11 @@ fn write_pmem_area_to_file() {
     };
     match &conf.pmem_base_image_path {
         Some(path) => {
-            if !conf.is_json_output {
-                eprintln!("vinter_plugin: write pmem to file {}", path);
-            }
+            eprintln!("vinter_plugin: write pmem to file {}", path);
             std::fs::write(path, data).unwrap();
         }
         None => {
-            if !conf.is_json_output {
-                eprintln!("vinter_plugin: pmem not written to file");
-            }
+            eprintln!("vinter_plugin: pmem not written to file");
         }
     }
 }
@@ -484,7 +474,6 @@ pub extern "C" fn qemu_plugin_install(
         begin_where: QEMUBeginWhere::all(),
         out_trace_file: String::new(),
         save_pmem_to_file: false,
-        is_json_output: false,
         trace_pipe: String::new(),
     };
 
@@ -520,9 +509,6 @@ pub extern "C" fn qemu_plugin_install(
             }
             "save_pmem_to_file" => {
                 conf.save_pmem_to_file = value.parse().unwrap();
-            }
-            "is_json_output" => {
-                conf.is_json_output = value.parse().unwrap();
             }
             "trace_pipe" => {
                 conf.trace_pipe = value.to_string();

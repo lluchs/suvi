@@ -609,7 +609,6 @@ impl GenericCrashImageGenerator {
                 &(self.vm_config_path),
                 self.vm_config.clone(),
                 self.test_config.clone(),
-                self.is_json_output,
                 vinter_trace::tracer::TraceType::Trace,
             )
             .context("failed to trace VM");
@@ -1747,7 +1746,6 @@ fn run_qemu_state_extractor(
         &vm_config_path,
         vm_config,
         test_config,
-        is_json,
         vinter_trace::tracer::TraceType::Recovery {
             pmem_img_path,
             nvme_img_path,

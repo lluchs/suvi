@@ -39,7 +39,6 @@ impl TraceVM {
         vm_config_path: &PathBuf,
         vm_config: &Config,
         trace_config: &WorkDir,
-        is_json_output: bool,
     ) -> Result<Self> {
         let mut io_log_file =
             File::create(&trace_config.io_log_path()).context("Could not create io log file")?;
@@ -121,7 +120,6 @@ impl TraceVM {
             begin_where,
             out_trace_file: trace_config.trace_path(),
             save_pmem_to_file: true,
-            is_json_output,
             trace_pipe: trace_config.pipe_path(),
         };
         command.args([
