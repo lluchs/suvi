@@ -4,8 +4,8 @@ use vinter_common::config::{Test, VMConfig};
 
 use anyhow::{anyhow, Result};
 
-use crate::pipe::Pipe;
-use crate::vm::TraceVM;
+use super::pipe::Pipe;
+use super::vm::TraceVM;
 use crate::WorkDir;
 
 #[derive(Clone)]

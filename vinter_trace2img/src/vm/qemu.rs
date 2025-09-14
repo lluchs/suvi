@@ -3,18 +3,21 @@ use std::{
     os::unix::process::ExitStatusExt,
     path::PathBuf,
     process::{Command, ExitStatus},
-    str::FromStr,
 };
+use tracer::trace_vm;
 
 use vinter_common::{
     config::{Test, VMConfig},
     ComboCrashImageHash, SemanticState,
 };
-use vinter_trace::{tracer::trace_vm, WorkDir};
 
-use crate::{Config, ImageType};
+use crate::{concat_osstr, Config, ImageType, WorkDir};
 
 use super::{finish_state_extractor, VMM};
+
+mod pipe;
+pub mod tracer;
+pub mod vm;
 
 const START_MSG: &'static str = "QEMU_FS_DUMP START";
 const END_MSG: &'static str = "QEMU_FS_DUMP END";
@@ -25,13 +28,13 @@ pub struct Qemu {
 
 impl VMM for Qemu {
     fn new(config: Config) -> Result<Qemu> {
-        let pmem_base_img = PathBuf::from_str(config.work_dir.pmem_base_image_path().as_str())?;
-        let nvme_base_img = PathBuf::from_str(config.work_dir.nvme_base_image_path().as_str())?;
+        let pmem_base_img = config.work_dir.pmem_base_image_path();
+        let nvme_base_img = config.work_dir.nvme_base_image_path();
         if config.vm_config.vm.run_on_pmem && !pmem_base_img.exists() {
             let status = Command::new("dd")
                 .args(["if=/dev/zero", "seek=1", "count=0"])
                 .arg(format!("bs={}", config.vm_config.vm.pmem_len))
-                .arg(format!("of={}", config.work_dir.pmem_base_image_path()))
+                .arg(concat_osstr("of=", &config.work_dir.pmem_base_image_path()))
                 .stdout(config.log.try_clone()?)
                 .stderr(config.log.try_clone()?)
                 .status()?;
@@ -44,7 +47,7 @@ impl VMM for Qemu {
             let status = Command::new("dd")
                 .args(["if=/dev/zero", "seek=1", "count=0"])
                 .arg(format!("bs={}", config.vm_config.vm.pmem_len))
-                .arg(format!("of={}", config.work_dir.nvme_base_image_path()))
+                .arg(concat_osstr("of=", &config.work_dir.nvme_base_image_path()))
                 .stdout(config.log.try_clone()?)
                 .stderr(config.log.try_clone()?)
                 .status()?;
@@ -67,7 +70,7 @@ impl VMM for Qemu {
             &cfg.vm_config_path,
             cfg.vm_config.clone(),
             cfg.test_config.clone(),
-            vinter_trace::tracer::TraceType::Trace,
+            tracer::TraceType::Trace,
         )
         .context("failed to trace VM");
         match trace_ret {
@@ -151,7 +154,7 @@ fn run_qemu_state_extractor(
         &vm_config_path,
         vm_config,
         test_config,
-        vinter_trace::tracer::TraceType::Recovery {
+        tracer::TraceType::Recovery {
             pmem_img_path,
             nvme_img_path,
         },

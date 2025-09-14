@@ -1,14 +1,13 @@
-use std::os::unix::fs::OpenOptionsExt;
-use std::io;
 use std::fs;
-use std::path::Path;
-use std::process::Command;
+use std::fs::File;
+use std::io;
+use std::io::BufRead;
 use std::io::BufReader;
 use std::io::BufWriter;
-use std::fs::File;
-use std::io::BufRead;
 use std::io::Write;
-extern crate libc;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::process::Command;
 
 pub struct Pipe {
     pub reader: BufReader<File>,
@@ -17,37 +16,41 @@ pub struct Pipe {
 }
 
 impl Pipe {
-    pub fn open(path: &String, logger: BufWriter<File>) -> io::Result<Pipe> {
+    pub fn open(path: &Path, logger: BufWriter<File>) -> io::Result<Pipe> {
         let pipe_out = fs::OpenOptions::new()
-                        .read(true)
-                        .custom_flags(libc::O_NONBLOCK)
-                        .open(&format!("{}.out", path))?;
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path.with_extension("out"))?;
         let pipe_in = fs::OpenOptions::new()
-                        .write(true)
-                        .append(true)
-                        .open(&format!("{}.in", path))?;
+            .write(true)
+            .append(true)
+            .open(path.with_extension("in"))?;
         let pipe = Pipe {
             reader: BufReader::new(pipe_out),
             writer: BufWriter::new(pipe_in),
-            logger
+            logger,
         };
 
         Ok(pipe)
     }
 
-    pub fn make(path: &String) -> io::Result<()> {
-        if Path::new(&format!("{}.in", path)).exists() {
-            fs::remove_file(format!("{}.in", path))?;
+    pub fn make(path: &Path) -> io::Result<()> {
+        let path_in = path.with_extension("in");
+        let path_out = path.with_extension("out");
+        if path_in.exists() {
+            fs::remove_file(&path_in)?;
         }
-        if Path::new(&format!("{}.out", path)).exists() {
-            fs::remove_file(format!("{}.out", path))?;
+        if path_out.exists() {
+            fs::remove_file(&path_out)?;
         }
 
-        let mut handler = Command::new("mkfifo")
-            .arg(format!("{}.in", path))
-            .arg(format!("{}.out", path))
-            .spawn()?;
-        handler.wait()?;
+        let status = Command::new("mkfifo").arg(path_in).arg(path_out).status()?;
+        if !status.success() {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                format!("mkfifo failed with status {}", status),
+            ));
+        }
 
         Ok(())
     }
@@ -61,7 +64,9 @@ impl Pipe {
             if let Err(e) = result {
                 if e.kind() == io::ErrorKind::WouldBlock {
                     if wait_iters <= 0 {
-                        self.logger.write_fmt(format_args!("== Pipe broken")).unwrap();
+                        self.logger
+                            .write_fmt(format_args!("== Pipe broken"))
+                            .unwrap();
                         return Err(io::Error::new(io::ErrorKind::BrokenPipe, "Pipe locked"));
                     }
                     wait_iters -= 1;
@@ -84,7 +89,7 @@ impl Pipe {
 
             for (i, variant) in variants.iter().enumerate() {
                 if buf.windows(variant.len()).any(|win| win == *variant) {
-                    return Ok(i)
+                    return Ok(i);
                 }
             }
             buf.clear();

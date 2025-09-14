@@ -7,7 +7,6 @@ use std::io::{BufRead, BufReader, Error, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
-use std::str::FromStr;
 use std::time::Instant;
 use threadpool::ThreadPool;
 use vm::VMM;
@@ -17,7 +16,6 @@ use vinter_common::{
     ComboCrashImage, ComboCrashImageHash, CrashImageHash, NVMeCrashPersistenceType,
     SemanticStateHash,
 };
-use vinter_trace::WorkDir;
 
 use std::sync::mpsc::channel;
 
@@ -177,10 +175,60 @@ pub struct PartialRerunConfig {
 }
 
 /// Concatenates two OsStr.
-fn concat_osstr<A: Into<OsString>, B: AsRef<OsStr> + ?Sized>(a: A, b: &B) -> OsString {
+pub(crate) fn concat_osstr<A: Into<OsString>, B: AsRef<OsStr> + ?Sized>(a: A, b: &B) -> OsString {
     let mut str = a.into();
     str.push(b);
     return str;
+}
+
+/// Configuration for a single tracing operation
+#[derive(Clone)]
+pub struct WorkDir {
+    dir: PathBuf,
+}
+
+impl WorkDir {
+    pub fn new<P: AsRef<Path>>(work_dir: P) -> Self {
+        Self {
+            dir: work_dir.as_ref().to_path_buf(),
+        }
+    }
+
+    pub fn work_dir(&self) -> PathBuf {
+        self.dir.clone()
+    }
+
+    pub fn pipe_path(&self) -> PathBuf {
+        self.dir.join("pipe")
+    }
+
+    pub fn trace_path(&self) -> PathBuf {
+        self.dir.join("trace.bin")
+    }
+
+    pub fn pmem_image_path(&self) -> PathBuf {
+        self.dir.join("pmem.raw")
+    }
+
+    pub fn nvme_image_path(&self) -> PathBuf {
+        self.dir.join("nvme.raw")
+    }
+
+    pub fn pmem_base_image_path(&self) -> PathBuf {
+        self.dir.join("pmem_base.raw")
+    }
+
+    pub fn nvme_base_image_path(&self) -> PathBuf {
+        self.dir.join("nvme_base.raw")
+    }
+
+    pub fn log_path(&self) -> PathBuf {
+        self.dir.join("log")
+    }
+
+    pub fn io_log_path(&self) -> PathBuf {
+        self.dir.join("io_log")
+    }
 }
 
 pub struct Config {
@@ -385,14 +433,9 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
 
         let img = output_dir.join("img.qcow2");
         let work_dir_config = WorkDir::new(&output_dir.to_str().unwrap().to_string());
-        let pmem_base_img = PathBuf::from_str(work_dir_config.pmem_base_image_path().as_str())
-            .context("could not create pmem_base_img path")?;
-        let nvme_base_img = PathBuf::from_str(work_dir_config.nvme_base_image_path().as_str())
-            .context("could not create nvme_base_img path")?;
-        let final_img = PathBuf::from_str(work_dir_config.panda_final_img_path().as_str())
-            .context("could not create panda_final_img_path path")?;
-        let trace_bin = PathBuf::from_str(work_dir_config.trace_path().as_str())
-            .context("could not create trace_path path")?;
+        let pmem_base_img = work_dir_config.pmem_base_image_path();
+        let nvme_base_img = work_dir_config.nvme_base_image_path();
+        let trace_bin = work_dir_config.trace_path();
         let crash_images_dir = output_dir.join("crash_images");
         let recovery_traces_dir = output_dir.join("recovery_traces");
         let crash_image_states_dir = output_dir.join("crash_image_states");
@@ -405,7 +448,6 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
             check_and_remove_file(&img).context("failed to clean up img.qcow2")?;
             check_and_remove_file(&pmem_base_img).context("failed to clean up pmem_base_img")?;
             check_and_remove_file(&nvme_base_img).context("failed to clean up nvme_base_img")?;
-            check_and_remove_file(&final_img).context("failed to clean up panda_final.img")?;
             check_and_remove_file(&trace_bin).context("failed to clean up trace.bin")?;
             check_and_remove_dir(&gcov_dir).context("failed to clean up gcov directory")?;
         }
@@ -1164,17 +1206,11 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
 
         if self.config.vm_config.vm.run_on_pmem {
             let hash: blake3::Hash = pmem_mem.image.hash().into();
-            final_images.push((
-                hash,
-                PathBuf::from_str(self.config.work_dir.pmem_image_path().as_str()).unwrap(),
-            ));
+            final_images.push((hash, self.config.work_dir.pmem_image_path()));
         }
         if self.config.vm_config.vm.run_on_nvme {
             let hash: blake3::Hash = nvme_device.get_hash();
-            final_images.push((
-                hash,
-                PathBuf::from_str(self.config.work_dir.nvme_image_path().as_str()).unwrap(),
-            ));
+            final_images.push((hash, self.config.work_dir.nvme_image_path()));
         }
 
         let mut replay_image_missmatches = Vec::new();

@@ -1,4 +1,5 @@
-use crate::pipe::Pipe;
+use super::concat_osstr;
+use super::pipe::Pipe;
 use crate::WorkDir;
 use anyhow::{Context, Result};
 use std::fs::File;
@@ -7,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use vinter_common::config::VMConfig;
 use vinter_common::trace::{QEMUBeginWhere, TcgPluginConfig, TraceOption};
-extern crate libc;
 
 const QEMU_BIN_DIR: &str = "qemu_bin";
 const QEMU_SYSTEM_BIN: &str = "qemu-system-x86_64";
@@ -15,7 +15,7 @@ const QEMU_SYSTEM_BIN: &str = "qemu-system-x86_64";
 pub struct TraceVM {
     pipe: Pipe,
     process: Child,
-    pipe_path: String,
+    pipe_path: PathBuf,
     io_log_file: File,
 }
 
@@ -63,24 +63,18 @@ impl TraceVM {
         ]);
 
         // pipe interface
-        command.args([
-            "-serial",
-            format!("pipe:{}", &trace_config.pipe_path()).as_str(),
-        ]);
+        command.arg("-serial");
+        command.arg(concat_osstr("pipe:", &trace_config.pipe_path()));
         command.arg("-nographic");
 
         // add nvme drive, if required
         if vm_config.vm.run_on_nvme {
-            command.args([
-                "-drive",
-                format!(
-                    "file={},format=raw,if=none,id=nvm",
-                    trace_config.nvme_image_path()
-                )
-                .as_str(),
-                "-device",
-                "nvme,serial=deadbeef,drive=nvm",
-            ]);
+            command.arg("-drive");
+            command.arg(concat_osstr(
+                "format=raw,if=none,id=nvm,file=",
+                &trace_config.nvme_image_path(),
+            ));
+            command.args(["-device", "nvme,serial=deadbeef,drive=nvm"]);
         }
 
         // add plugin information
@@ -122,15 +116,13 @@ impl TraceVM {
             save_pmem_to_file: true,
             trace_pipe: trace_config.pipe_path(),
         };
-        command.args([
-            "-plugin",
-            plugin_config
-                .to_qemu_plugin_arg_string(
-                    &std::env::var("QEMU_VINTER_PLUGIN")
-                        .unwrap_or("target/release/libvinter_plugin.so".into()),
-                )
-                .as_str(),
-        ]);
+        command.arg("-plugin");
+        command.arg(
+            plugin_config.to_qemu_plugin_arg_string(
+                &std::env::var("QEMU_VINTER_PLUGIN")
+                    .unwrap_or("target/release/libvinter_plugin.so".into()),
+            ),
+        );
 
         // add free-form qemu args
         command.args(vm_config.vm.qemu_args.clone());
@@ -150,7 +142,7 @@ impl TraceVM {
 
         writeln!(
             io_log_file,
-            "Pipes opened, Path: {}",
+            "Pipes opened, Path: {:?}",
             trace_config.pipe_path()
         )
         .unwrap_or(());
@@ -158,7 +150,7 @@ impl TraceVM {
         pipe.wait_for(b"can't access tty; job control turned off")
             .unwrap_or_else(|_| {
                 panic!(
-                    "Pipe {} did not receive expected startup message, aborting...",
+                    "Pipe {:?} did not receive expected startup message, aborting...",
                     trace_config.pipe_path()
                 );
             });
@@ -186,13 +178,23 @@ impl TraceVM {
             Err(err) => {
                 writeln!(
                     self.io_log_file,
-                    "Pipe {} received error: {:?}, continuing...",
+                    "Pipe {:?} received error: {:?}, continuing...",
                     self.pipe_path, err
                 )
                 .unwrap_or(());
                 false
             }
         };
+        writeln!(
+            self.io_log_file,
+            "== Tracing finished {}, stopping QEMU",
+            if success {
+                "successfully"
+            } else {
+                "with error"
+            }
+        )
+        .unwrap_or(());
         // make sure we collected all output
         // send SIGTERM for qemu to terminate gracefully
         unsafe {

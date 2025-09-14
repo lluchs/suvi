@@ -31,7 +31,7 @@ in
   };
 
   postPatch = ''
-    substituteInPlace vinter_trace/src/vm.rs \
+    substituteInPlace vinter_trace2img/src/vm/qemu/vm.rs \
       --replace-fail '"qemu_bin"' '"${qemu-suvi}/bin"' \
       --replace-fail 'target/release/libvinter_plugin.so' "$out/lib/libvinter_plugin.so"
   '';

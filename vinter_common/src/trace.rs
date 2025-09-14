@@ -1,4 +1,8 @@
-use std::io::{BufRead, Read, Write};
+use std::{
+    ffi::OsString,
+    io::{BufRead, Read, Write},
+    path::PathBuf,
+};
 
 use enumset::{EnumSet, EnumSetType};
 
@@ -363,16 +367,16 @@ impl QEMUBeginWhere {
 pub struct TcgPluginConfig {
     pub pmem_start: u64,
     pub pmem_len: u64,
-    pub pmem_base_image_path: Option<String>,
+    pub pmem_base_image_path: Option<PathBuf>,
     pub trace_what: EnumSet<TraceOption>,
     pub begin_where: QEMUBeginWhere,
-    pub out_trace_file: String,
+    pub out_trace_file: PathBuf,
     pub save_pmem_to_file: bool,
-    pub trace_pipe: String,
+    pub trace_pipe: PathBuf,
 }
 
 impl TcgPluginConfig {
-    pub fn to_qemu_plugin_arg_string(&self, plugin_path: &str) -> String {
+    pub fn to_qemu_plugin_arg_string(&self, plugin_path: &str) -> OsString {
         // TODO there is probably a nicer way, but intersperse() is unstable
         let maybe_trace_what_string = if self.trace_what.is_empty() {
             None
@@ -386,21 +390,25 @@ impl TcgPluginConfig {
             Some(trace_what_string)
         };
 
-        let mut s = format!(
+        let mut s: OsString = format!(
             "{},pmem_start={},pmem_len={}",
             plugin_path, self.pmem_start, self.pmem_len,
-        );
+        )
+        .into();
         if let Some(path) = &self.pmem_base_image_path {
-            s.push_str(format!(",pmem_base_image_path={}", path).as_str());
+            s.push(",pmem_base_image_path=");
+            s.push(path);
         }
         if let Some(trace_what_string) = maybe_trace_what_string {
-            s.push_str(format!(",trace_what={}", trace_what_string).as_str());
+            s.push(format!(",trace_what={}", trace_what_string));
         }
-        s.push_str(format!(",begin_where={}", self.begin_where.to_string()).as_str());
+        s.push(format!(",begin_where={}", self.begin_where.to_string()));
 
-        s.push_str(format!(",out_trace_file={}", self.out_trace_file).as_str());
-        s.push_str(format!(",save_pmem_to_file={}", self.save_pmem_to_file).as_str());
-        s.push_str(format!(",trace_pipe={}", self.trace_pipe).as_str());
+        s.push(",out_trace_file=");
+        s.push(&self.out_trace_file);
+        s.push(format!(",save_pmem_to_file={}", self.save_pmem_to_file));
+        s.push(",trace_pipe=");
+        s.push(&self.trace_pipe);
         s
     }
 }

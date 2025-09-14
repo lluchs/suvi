@@ -6,6 +6,7 @@ use lazy_static::lazy_static;
 use std::fs::{File, OpenOptions};
 use std::io::BufWriter;
 use std::mem;
+use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 use std::thread::JoinHandle;
 
@@ -370,7 +371,7 @@ fn initialize_pmem_area() {
     }
     let mut data = match &conf.pmem_base_image_path {
         Some(path) => {
-            eprintln!("vinter_plugin: initialize pmem from file {}", path);
+            eprintln!("vinter_plugin: initialize pmem from file {:?}", path);
             let content = std::fs::read(path).unwrap();
             if content.len() != conf.pmem_len as usize {
                 panic!("pmem_base_image file has the wrong size");
@@ -419,7 +420,7 @@ fn write_pmem_area_to_file() {
     };
     match &conf.pmem_base_image_path {
         Some(path) => {
-            eprintln!("vinter_plugin: write pmem to file {}", path);
+            eprintln!("vinter_plugin: write pmem to file {:?}", path);
             std::fs::write(path, data).unwrap();
         }
         None => {
@@ -472,9 +473,9 @@ pub extern "C" fn qemu_plugin_install(
         pmem_base_image_path: None,
         trace_what: EnumSet::empty(),
         begin_where: QEMUBeginWhere::all(),
-        out_trace_file: String::new(),
+        out_trace_file: PathBuf::new(),
         save_pmem_to_file: false,
-        trace_pipe: String::new(),
+        trace_pipe: PathBuf::new(),
     };
 
     for arg in args {
@@ -502,16 +503,16 @@ pub extern "C" fn qemu_plugin_install(
                 conf.begin_where = QEMUBeginWhere::from_string(value).unwrap();
             }
             "pmem_base_image_path" => {
-                conf.pmem_base_image_path = Some(value.to_string());
+                conf.pmem_base_image_path = Some(value.into());
             }
             "out_trace_file" => {
-                conf.out_trace_file = value.to_string();
+                conf.out_trace_file = value.into();
             }
             "save_pmem_to_file" => {
                 conf.save_pmem_to_file = value.parse().unwrap();
             }
             "trace_pipe" => {
-                conf.trace_pipe = value.to_string();
+                conf.trace_pipe = value.into();
             }
             _ => panic!("unknown argument: {}", key),
         }
@@ -535,7 +536,7 @@ pub extern "C" fn qemu_plugin_install(
     let pipe_in = OpenOptions::new()
         .write(true)
         .append(true)
-        .open(&format!("{}.in", conf.trace_pipe))
+        .open(&conf.trace_pipe.with_extension("in"))
         .unwrap();
     let pipe_writer = BufWriter::new(pipe_in);
 
