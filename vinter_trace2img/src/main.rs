@@ -8,6 +8,7 @@ use colored::Colorize;
 use itertools::Itertools;
 use threadpool::ThreadPool;
 use vinter_common::trace::PmemTraceEntry;
+use vinter_trace2img::vm::{Panda, Qemu, VMM};
 
 use std::sync::mpsc::{channel, Sender};
 
@@ -335,35 +336,52 @@ fn main() -> Result<()> {
                 let localpool = pool.clone();
 
                 pool.execute(move || {
-                    run_test_combined(
-                        txc,
-                        vm_config,
-                        single_test,
-                        real_out_dir,
-                        shared_cov_dir,
-                        localpool,
-                        json,
-                        kernel_stacktrace,
-                        verbose,
-                        additional_warnings,
-                        generator_options,
-                        rerun_config,
-                        tech_config,
-                        qemu_tracer,
-                    );
+                    if qemu_tracer {
+                        run_test_combined::<Qemu>(
+                            txc,
+                            vm_config,
+                            single_test,
+                            real_out_dir,
+                            shared_cov_dir,
+                            localpool,
+                            json,
+                            kernel_stacktrace,
+                            verbose,
+                            additional_warnings,
+                            generator_options,
+                            rerun_config,
+                            tech_config,
+                        );
+                    } else {
+                        run_test_combined::<Panda>(
+                            txc,
+                            vm_config,
+                            single_test,
+                            real_out_dir,
+                            shared_cov_dir,
+                            localpool,
+                            json,
+                            kernel_stacktrace,
+                            verbose,
+                            additional_warnings,
+                            generator_options,
+                            rerun_config,
+                            tech_config,
+                        )
+                    }
                 });
             }
 
-            for real_gen in rx.iter().take(test_config.len()) {
-                real_gen?.merge_cov_files()?;
+            for result in rx.iter().take(test_config.len()) {
+                result?
             }
         }
     }
     Ok(())
 }
 
-fn run_test_combined(
-    tx: Sender<Result<GenericCrashImageGenerator>>,
+fn run_test_combined<V: VMM>(
+    tx: Sender<Result<()>>,
     vm_config: PathBuf,
     test_config: PathBuf,
     output_dir: PathBuf,
@@ -376,10 +394,9 @@ fn run_test_combined(
     generator_options: CrashImageGeneratorOptions,
     rerun_config: PartialRerunConfig,
     tech_config: String,
-    qemu_tracer: bool,
 ) {
     let vm = vm_config.file_stem().unwrap().to_str().unwrap().to_string();
-    let result = run_test1(
+    let result = run_test1::<V>(
         vm_config,
         test_config,
         output_dir,
@@ -389,17 +406,16 @@ fn run_test_combined(
         additional_warnings,
         generator_options,
         rerun_config,
-        qemu_tracer,
     );
     // The second stage manages parallel state extraction on the pool itself.
     // Run on independent threads to avoid blocking the pool.
     std::thread::spawn(move || {
         let result = run_test2(result, rerun_config, json, verbose, vm, tech_config, &pool);
-        tx.send(result).expect("send stage 2 result");
+        tx.send(result.map(|_| ())).expect("send stage 2 result");
     });
 }
 
-fn run_test1(
+fn run_test1<V: VMM>(
     vm_config: PathBuf,
     test_config: PathBuf,
     output_dir: PathBuf,
@@ -409,9 +425,8 @@ fn run_test1(
     additional_warnings: bool,
     generator_options: CrashImageGeneratorOptions,
     rerun_config: PartialRerunConfig,
-    qemu_tracer: bool,
 ) -> Result<(
-    GenericCrashImageGenerator,
+    GenericCrashImageGenerator<V>,
     PathBuf,
     usize,
     usize,
@@ -425,7 +440,7 @@ fn run_test1(
         fences_log_text = "fences with writes";
     }
 
-    let mut gen = GenericCrashImageGenerator::new(
+    let mut gen = GenericCrashImageGenerator::<V>::new(
         vm_config,
         test_config.clone(),
         output_dir,
@@ -435,7 +450,6 @@ fn run_test1(
         kernel_stacktrace,
         additional_warnings,
         rerun_config,
-        qemu_tracer,
     )?;
 
     if rerun_config.trace {
@@ -480,9 +494,9 @@ fn run_test1(
     ))
 }
 
-fn run_test2(
+fn run_test2<V: VMM>(
     t1_result: Result<(
-        GenericCrashImageGenerator,
+        GenericCrashImageGenerator<V>,
         PathBuf,
         usize,
         usize,
@@ -494,7 +508,7 @@ fn run_test2(
     vm: String,
     tech_config: String,
     pool: &ThreadPool,
-) -> Result<GenericCrashImageGenerator> {
+) -> Result<GenericCrashImageGenerator<V>> {
     let (
         mut gen,
         test,
@@ -574,7 +588,7 @@ fn run_test2(
         total_ms: now.duration_since(gen.get_timing_trace()).as_millis(),
     };
 
-    let output_file = File::create(gen.get_output_dir().join("output.yaml"))?;
+    let output_file = File::create(gen.output_dir().join("output.yaml"))?;
     serde_yaml::to_writer(&output_file, &json_data).context("failed writing output.yaml")?;
 
     gen.log(&format!(
@@ -631,6 +645,8 @@ fn run_test2(
         let serialized_json = serde_json::to_string(&json_data).unwrap();
         println!("{}", serialized_json);
     }
+    // TODO
+    // gen.merge_cov_files()?;
 
     Ok(gen)
 }

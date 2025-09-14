@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use vinter_common::config::Config;
+use vinter_common::config::VMConfig;
 use vinter_common::trace::{QEMUBeginWhere, TcgPluginConfig, TraceOption};
 extern crate libc;
 
@@ -37,7 +37,7 @@ impl TraceVM {
     // NOTE: we don't need TestConfig here, because we only start the VM (independent of test conf)
     pub fn init(
         vm_config_path: &PathBuf,
-        vm_config: &Config,
+        vm_config: &VMConfig,
         trace_config: &WorkDir,
     ) -> Result<Self> {
         let mut io_log_file =

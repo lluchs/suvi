@@ -28,7 +28,7 @@ pub struct VM {
 
 /// Format of the VM configuration file.
 #[derive(Debug, PartialEq, Deserialize, Clone)]
-pub struct Config {
+pub struct VMConfig {
     pub commands: HashMap<String, String>,
     pub vm: VM,
 }

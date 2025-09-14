@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use vinter_common::config::{Config, Test};
+use vinter_common::config::{Test, VMConfig};
 
 use anyhow::{anyhow, Result};
 
@@ -20,7 +20,7 @@ pub enum TraceType {
 pub fn trace_vm(
     work_dir_config: WorkDir,
     vm_config_path: &PathBuf,
-    vm_config: Config,
+    vm_config: VMConfig,
     test_config: Test,
     trace_type: TraceType,
 ) -> Result<bool> {
