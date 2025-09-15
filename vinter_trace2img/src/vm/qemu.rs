@@ -6,10 +6,7 @@ use std::{
 };
 use tracer::trace_vm;
 
-use vinter_common::{
-    config::{Test, VMConfig},
-    ComboCrashImageHash, SemanticState,
-};
+use vinter_common::{ComboCrashImageHash, SemanticState};
 
 use crate::{concat_osstr, Config, ImageType, WorkDir};
 
@@ -64,63 +61,102 @@ impl VMM for Qemu {
 
     fn trace_pre_failure(&self) -> Result<()> {
         let cfg = &self.config;
-        let work_dir_config = WorkDir::new(&cfg.output_dir.to_str().unwrap().to_string());
-        let trace_ret = trace_vm(
-            work_dir_config,
+        let work_dir_config = WorkDir::new(&cfg.output_dir);
+        trace_vm(
+            &work_dir_config,
             &cfg.vm_config_path,
-            cfg.vm_config.clone(),
-            cfg.test_config.clone(),
+            &cfg.vm_config,
+            &cfg.test_config,
             tracer::TraceType::Trace,
         )
-        .context("failed to trace VM");
-        match trace_ret {
-            Ok(_) => Ok(()),
-            Err(e) => Err(e),
-        }
+        .context("failed to trace VM")?;
+        Ok(())
     }
 
     fn trace_recovery(&self, crash_img_hash: &ComboCrashImageHash) -> Result<PathBuf> {
-        todo!()
+        let cfg = &self.config;
+        let work_dir = WorkDir::new(&cfg.recovery_trace_dir(crash_img_hash)?);
+        let trace_path = work_dir.trace_path();
+        if trace_path.exists() {
+            return Ok(trace_path);
+        }
+        let pmem_img_path = crash_img_hash
+            .get_pmem_hash()
+            .map(|hash| cfg.crash_image_path(&hash, ImageType::Pmem));
+        let nvme_img_path = crash_img_hash
+            .get_nvme_hash()
+            .map(|hash| cfg.crash_image_path(&hash, ImageType::Nvme));
+
+        let trace_ret = trace_vm(
+            &work_dir,
+            &cfg.vm_config_path,
+            &cfg.vm_config,
+            &cfg.test_config,
+            tracer::TraceType::Recovery {
+                pmem_img_path,
+                nvme_img_path,
+            },
+        );
+
+        match trace_ret {
+            Ok(true) => {}
+            _ => {
+                // Ignore errors here, state extraction will most likely also fail later on.
+                eprintln!(
+                    "{}> Recovery for crash image {} failed",
+                    &cfg.test_name, crash_img_hash
+                );
+            }
+        }
+
+        Ok(trace_path)
     }
 
     fn extract_state(&self, crash_img_hash: &ComboCrashImageHash) -> Result<SemanticState> {
         let cfg = &self.config;
-        let state_work_dir = cfg.crash_image_state_dir(crash_img_hash);
-        let vm_config_path = cfg.vm_config_path.clone();
-        let vm_config = cfg.vm_config.clone();
-        let test_config = cfg.test_config.clone();
-        let test_name = cfg.test_name.clone();
 
-        let pmem_img_path = if cfg.vm_config.vm.run_on_pmem {
-            Some(
-                cfg.crash_image_path(&crash_img_hash.get_pmem_hash().unwrap(), ImageType::Pmem)
-                    .to_str()
-                    .unwrap()
-                    .to_string(),
-            )
+        let pmem_img_path = crash_img_hash
+            .get_pmem_hash()
+            .map(|hash| cfg.crash_image_path(&hash, ImageType::Pmem));
+        let nvme_img_path = crash_img_hash
+            .get_nvme_hash()
+            .map(|hash| cfg.crash_image_path(&hash, ImageType::Nvme));
+
+        let state_work_dir = cfg.crash_image_state_dir(crash_img_hash)?;
+        let state_file_path = state_work_dir.join("state.txt");
+        let work_dir = WorkDir::new(state_work_dir);
+
+        let trace_ret = trace_vm(
+            &work_dir,
+            &cfg.vm_config_path,
+            &cfg.vm_config,
+            &cfg.test_config,
+            tracer::TraceType::StateExtraction {
+                pmem_img_path,
+                nvme_img_path,
+            },
+        );
+
+        let (status_code, success) = if let Ok(success) = trace_ret {
+            (0, success)
         } else {
-            None
-        };
-        let nvme_img_path = if cfg.vm_config.vm.run_on_nvme {
-            Some(
-                cfg.crash_image_path(&crash_img_hash.get_nvme_hash().unwrap(), ImageType::Nvme)
-                    .to_str()
-                    .unwrap()
-                    .to_string(),
-            )
-        } else {
-            None
+            (1, false)
         };
 
-        run_qemu_state_extractor(
-            state_work_dir,
-            vm_config_path,
-            vm_config,
-            test_config,
-            test_name,
-            pmem_img_path,
-            nvme_img_path,
-            crash_img_hash.clone(),
+        let log = std::fs::read(work_dir.log_path()).expect("could not read log");
+
+        let state_dump = if success {
+            extract_state_dump(log.as_slice())
+        } else {
+            b"FAILED"
+        };
+
+        std::fs::write(state_file_path.clone(), state_dump).expect("could not write state dump");
+
+        finish_state_extractor(
+            state_file_path,
+            ExitStatus::from_raw(status_code),
+            work_dir.trace_path().into(),
         )
     }
 
@@ -134,55 +170,6 @@ impl VMM for Qemu {
         // No snapshots with QEMU for now.
         Ok(())
     }
-}
-
-fn run_qemu_state_extractor(
-    state_work_dir: PathBuf,
-    vm_config_path: PathBuf,
-    vm_config: VMConfig,
-    test_config: Test,
-    test_name: String,
-    pmem_img_path: Option<String>,
-    nvme_img_path: Option<String>,
-    hash: ComboCrashImageHash,
-) -> Result<SemanticState> {
-    let state_file_path = state_work_dir.join("state.txt");
-    let work_dir = WorkDir::new(&state_work_dir.to_str().unwrap().to_string());
-
-    let trace_ret = trace_vm(
-        work_dir.clone(),
-        &vm_config_path,
-        vm_config,
-        test_config,
-        tracer::TraceType::Recovery {
-            pmem_img_path,
-            nvme_img_path,
-        },
-    );
-
-    let (status_code, success) = if let Ok(success) = trace_ret {
-        (0, success)
-    } else {
-        (1, false)
-    };
-
-    let log = std::fs::read(work_dir.log_path()).expect("could not read log");
-
-    let state_dump = if success {
-        extract_state_dump(log.as_slice())
-    } else {
-        // Ignore errors here, state extraction will most likely also fail later on.
-        eprintln!("{}> Recovery for crash image {} failed", test_name, &hash);
-        b"FAILED"
-    };
-
-    std::fs::write(state_file_path.clone(), state_dump).expect("could not write state dump");
-
-    finish_state_extractor(
-        state_file_path,
-        ExitStatus::from_raw(status_code),
-        work_dir.trace_path().into(),
-    )
 }
 
 fn extract_state_dump(data: &[u8]) -> &[u8] {

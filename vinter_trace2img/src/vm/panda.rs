@@ -91,6 +91,10 @@ impl VMM for Panda {
 
     fn trace_recovery(&self, crash_img_hash: &ComboCrashImageHash) -> Result<PathBuf> {
         let cfg = &self.config;
+        let path = cfg.recovery_trace_path(crash_img_hash);
+        if path.exists() {
+            return Ok(path);
+        }
         writeln!(
             &cfg.log,
             "\n{:=<80}\nImage: {}\n",
@@ -104,7 +108,6 @@ impl VMM for Panda {
             .get("recovery_cmd")
             .ok_or_else(|| anyhow!("missing recovery_cmd in VM configuration"))?;
         let full_cmd = format!("{}; {}", cmd, covext_cmd);
-        let path = cfg.recovery_trace_path(crash_img_hash);
         let mut procbuild = trace_command()?;
         procbuild
             .arg("--qcow")
@@ -169,9 +172,9 @@ impl VMM for Panda {
             suffix = cfg.test_config.dump_cmd_suffix,
             covext = covext_cmd
         );
-        let state_file_path = cfg.crash_image_state_path(&crash_img_hash, "state.txt");
-        let trace_path = cfg.crash_image_state_path(&crash_img_hash, "trace.bin");
-        let log_path = cfg.crash_image_state_path(&crash_img_hash, "log");
+        let state_file_path = cfg.crash_image_state_path(&crash_img_hash, "state.txt")?;
+        let trace_path = cfg.crash_image_state_path(&crash_img_hash, "trace.bin")?;
+        let log_path = cfg.crash_image_state_path(&crash_img_hash, "log")?;
         let tmp_image = create_tmp_image(cfg.output_dir.join("img.qcow2"))?;
         let qcow = tmp_image.path();
 

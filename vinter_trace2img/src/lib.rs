@@ -272,6 +272,16 @@ impl Config {
             .join(format!("{}.bin", hash.get_combo_hash_string()))
     }
 
+    /// Returns the QEMU output directory to a post-failure recovery trace.
+    pub fn recovery_trace_dir(&self, hash: &ComboCrashImageHash) -> Result<PathBuf> {
+        let path = self
+            .output_dir
+            .join("recovery_traces")
+            .join(hash.get_combo_hash_string());
+        check_and_create_dir(&path).context("could not create recovery trace dir")?;
+        Ok(path)
+    }
+
     /// Returns the output path to a crash image with the given hash.
     fn crash_image_path(&self, hash: &CrashImageHash, crash_image_type: ImageType) -> PathBuf {
         self.output_dir.join("crash_images").join(format!(
@@ -286,19 +296,19 @@ impl Config {
     }
 
     /// Returns the output path to a semantic state for the given crash image.
-    pub fn crash_image_state_path(&self, hash: &ComboCrashImageHash, ext: &str) -> PathBuf {
+    pub fn crash_image_state_path(&self, hash: &ComboCrashImageHash, ext: &str) -> Result<PathBuf> {
         // TODO: enum instead of str for ext?
-        self.crash_image_state_dir(hash).join(ext)
+        Ok(self.crash_image_state_dir(hash)?.join(ext))
     }
 
     /// Returns the qemu work dir buf for the given crash image.
-    pub fn crash_image_state_dir(&self, hash: &ComboCrashImageHash) -> PathBuf {
+    pub fn crash_image_state_dir(&self, hash: &ComboCrashImageHash) -> Result<PathBuf> {
         let path = self
             .output_dir
             .join("crash_image_states")
             .join(format!("{}", hash.get_combo_hash_string()));
-        check_and_create_dir(&path).expect("could not create crash image state dir");
-        path
+        check_and_create_dir(&path).context("could not create crash image state dir")?;
+        Ok(path)
     }
 
     /// Returns the output path to a semantic state, indexed by its own hash.
@@ -591,13 +601,10 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
         hash: &ComboCrashImageHash,
         mem: &X86PersistentMemory,
     ) -> Result<AccessedMemory> {
-        let trace_path = self.config.recovery_trace_path(hash);
-        // We might have already traced this image.
-        if !trace_path.exists() {
-            self.vm
-                .trace_recovery(hash)
-                .context("recovery trace failed")?;
-        }
+        let trace_path = self
+            .vm
+            .trace_recovery(hash)
+            .context("recovery trace failed")?;
         let trace_file = File::open(trace_path).context("could not open recovery trace file")?;
         let (success, accessed) = AccessedMemory::from_trace(BufReader::new(trace_file))?;
         if !success {
@@ -1294,7 +1301,7 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
         for (state_hash, state) in &states {
             std::fs::copy(
                 self.config
-                    .crash_image_state_path(&state.originating_images[0], "state.txt"),
+                    .crash_image_state_path(&state.originating_images[0], "state.txt")?,
                 self.config.semantic_state_path(state_hash),
             )?;
         }

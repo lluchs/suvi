@@ -1,5 +1,6 @@
 use super::concat_osstr;
 use super::pipe::Pipe;
+use super::tracer::TraceType;
 use crate::WorkDir;
 use anyhow::{Context, Result};
 use std::fs::File;
@@ -19,31 +20,26 @@ pub struct TraceVM {
     io_log_file: File,
 }
 
-fn relative_path(config_dir: &PathBuf, pathstring: &String) -> String {
+fn relative_path(config_dir: &Path, pathstring: &str) -> PathBuf {
     let path = Path::new(pathstring);
-    if !path.is_absolute() {
-        return config_dir
-            .parent()
-            .unwrap()
-            .join(path)
-            .to_str()
-            .unwrap()
-            .to_string();
+    if path.is_absolute() {
+        path.into()
+    } else {
+        config_dir.parent().unwrap().join(path)
     }
-    return pathstring.to_string();
 }
 
 impl TraceVM {
     // NOTE: we don't need TestConfig here, because we only start the VM (independent of test conf)
     pub fn init(
-        vm_config_path: &PathBuf,
+        vm_config_path: &Path,
         vm_config: &VMConfig,
-        trace_config: &WorkDir,
+        work_dir: &WorkDir,
+        trace_type: &TraceType,
     ) -> Result<Self> {
         let mut io_log_file =
-            File::create(&trace_config.io_log_path()).context("Could not create io log file")?;
-        let log_file =
-            File::create(&trace_config.log_path()).context("Could not create log file")?;
+            File::create(&work_dir.io_log_path()).context("Could not create io log file")?;
+        let log_file = File::create(&work_dir.log_path()).context("Could not create log file")?;
 
         let qemu_path: PathBuf = [
             std::env::var_os("QEMU_BIN_DIR").unwrap_or(QEMU_BIN_DIR.into()),
@@ -53,18 +49,14 @@ impl TraceVM {
         .collect();
         let mut command = Command::new(&qemu_path);
         // add kernel, initrd
-        command.args([
-            "-kernel",
-            relative_path(vm_config_path, &vm_config.vm.kernel).as_str(),
-        ]);
-        command.args([
-            "-initrd",
-            relative_path(vm_config_path, &vm_config.vm.initrd).as_str(),
-        ]);
+        command.arg("-kernel");
+        command.arg(relative_path(vm_config_path, &vm_config.vm.kernel));
+        command.arg("-initrd");
+        command.arg(relative_path(vm_config_path, &vm_config.vm.initrd));
 
         // pipe interface
         command.arg("-serial");
-        command.arg(concat_osstr("pipe:", &trace_config.pipe_path()));
+        command.arg(concat_osstr("pipe:", &work_dir.pipe_path()));
         command.arg("-nographic");
 
         // add nvme drive, if required
@@ -72,49 +64,43 @@ impl TraceVM {
             command.arg("-drive");
             command.arg(concat_osstr(
                 "format=raw,if=none,id=nvm,file=",
-                &trace_config.nvme_image_path(),
+                &work_dir.nvme_image_path(),
             ));
             command.args(["-device", "nvme,serial=deadbeef,drive=nvm"]);
         }
 
-        // add plugin information
-        let pmem_trace_what =
-            TraceOption::PmemWrite | TraceOption::PmemFence | TraceOption::PmemFlush;
-        let nvme_trace_what = TraceOption::NvmeWrite | TraceOption::NvmeFlush;
-        // Begin trace after hypercall
+        let mut trace_what = TraceOption::Hypercall.into();
+        match trace_type {
+            TraceType::Trace => {
+                if vm_config.vm.run_on_pmem {
+                    trace_what |=
+                        TraceOption::PmemWrite | TraceOption::PmemFence | TraceOption::PmemFlush;
+                }
+                if vm_config.vm.run_on_nvme {
+                    trace_what |= TraceOption::NvmeWrite | TraceOption::NvmeFlush;
+                }
+            }
+            TraceType::Recovery { .. } => {
+                if vm_config.vm.run_on_pmem {
+                    trace_what |= TraceOption::PmemRead;
+                }
+                if vm_config.vm.run_on_nvme {
+                    trace_what |= TraceOption::NvmeRead;
+                }
+            }
+            TraceType::StateExtraction { .. } => {}
+        }
         let mut begin_where = QEMUBeginWhere::none();
         begin_where.enable(TraceOption::Hypercall).unwrap();
         let plugin_config = TcgPluginConfig {
             pmem_start: vm_config.vm.pmem_start,
             pmem_len: vm_config.vm.pmem_len,
-            pmem_base_image_path: vm_config
-                .vm
-                .run_on_pmem
-                .then(|| trace_config.pmem_image_path()),
-            //trace_what: match trace_config.trace_type {
-            trace_what: {
-                //    TraceType::Analyse => {
-                let mut opts = TraceOption::Hypercall.into();
-                if vm_config.vm.run_on_pmem {
-                    opts |= pmem_trace_what;
-                }
-                if vm_config.vm.run_on_nvme {
-                    opts |= nvme_trace_what;
-                }
-                opts
-                //    },
-                //    TraceType::PostSuccess => {
-                //        let mut opts = TraceOption::Checkpoint.into();
-                //        if vm_config.vm.run_on_pmem { opts |= TraceOption::PmemRead; }
-                //        if vm_config.vm.run_on_nvme { opts |= TraceOption::NvmeRead; }
-                //        opts
-                //    },
-                //    TraceType::PostFailure { .. } => EnumSet::empty(),
-            },
+            pmem_base_image_path: vm_config.vm.run_on_pmem.then(|| work_dir.pmem_image_path()),
+            trace_what,
             begin_where,
-            out_trace_file: trace_config.trace_path(),
+            out_trace_file: work_dir.trace_path(),
             save_pmem_to_file: true,
-            trace_pipe: trace_config.pipe_path(),
+            trace_pipe: work_dir.pipe_path(),
         };
         command.arg("-plugin");
         command.arg(
@@ -137,13 +123,13 @@ impl TraceVM {
 
         // TODO lower?
         std::thread::sleep(std::time::Duration::from_millis(2000));
-        let mut pipe = Pipe::open(&trace_config.pipe_path(), BufWriter::new(log_file))
+        let mut pipe = Pipe::open(&work_dir.pipe_path(), BufWriter::new(log_file))
             .expect("Could not open control pipe");
 
         writeln!(
             io_log_file,
             "Pipes opened, Path: {:?}",
-            trace_config.pipe_path()
+            work_dir.pipe_path()
         )
         .unwrap_or(());
 
@@ -151,7 +137,7 @@ impl TraceVM {
             .unwrap_or_else(|_| {
                 panic!(
                     "Pipe {:?} did not receive expected startup message, aborting...",
-                    trace_config.pipe_path()
+                    work_dir.pipe_path()
                 );
             });
 
@@ -160,7 +146,7 @@ impl TraceVM {
         return Ok(Self {
             pipe,
             process: child,
-            pipe_path: trace_config.pipe_path(),
+            pipe_path: work_dir.pipe_path(),
             io_log_file,
         });
     }
