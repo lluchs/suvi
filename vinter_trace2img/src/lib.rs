@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, Error, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use threadpool::ThreadPool;
 use vm::VMM;
 
@@ -319,6 +319,39 @@ impl Config {
     }
 }
 
+/// Timing information for the pipeline stages.
+#[derive(Clone, Debug)]
+pub struct Timing {
+    pub start: Instant,
+    pub end: Instant,
+    pub tracer: Duration,
+    pub crash_image_generator: Duration,
+    pub reads_heuristic: Vec<Duration>,
+    pub state_extraction: Vec<Duration>,
+}
+
+impl Timing {
+    fn start() -> Timing {
+        Timing {
+            start: Instant::now(),
+            end: Instant::now(),
+            tracer: Duration::new(0, 0),
+            crash_image_generator: Duration::new(0, 0),
+            reads_heuristic: Vec::new(),
+            state_extraction: Vec::new(),
+        }
+    }
+
+    fn end(&mut self) {
+        self.end = Instant::now();
+    }
+
+    /// Calculates the total real time.
+    pub fn total_real(&self) -> Duration {
+        self.end - self.start
+    }
+}
+
 pub struct GenericCrashImageGenerator<V: VMM> {
     vm: V,
     config: Config,
@@ -340,10 +373,7 @@ pub struct GenericCrashImageGenerator<V: VMM> {
     additional_warnings: bool,
     is_json_output: bool,
     failed_recovery_count: usize,
-    timing_start_trace: Instant,
-    timing_start_crash_image_generation: Instant,
-    timing_start_semantic_state_generation: Instant,
-    timing_end_semantic_state_generation: Instant,
+    timing: Timing,
 }
 
 pub(crate) fn check_and_create_dir(path: &PathBuf) -> Result<(), Error> {
@@ -568,10 +598,7 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
             last_reads_heuristic: None,
             is_json_output,
             failed_recovery_count: 0,
-            timing_start_trace: Instant::now(),
-            timing_start_crash_image_generation: Instant::now(),
-            timing_start_semantic_state_generation: Instant::now(),
-            timing_end_semantic_state_generation: Instant::now(),
+            timing: Timing::start(),
         })
     }
 
@@ -588,10 +615,13 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
 
     /// Start a VM and trace test execution.
     pub fn trace_pre_failure(&mut self) -> Result<()> {
-        self.timing_start_trace = Instant::now();
         writeln!(&self.log, "\n{:=<80}\n", "Pre-failure tracing ")?;
 
-        self.vm.trace_pre_failure()
+        let start = Instant::now();
+        self.vm.trace_pre_failure()?;
+        self.timing.tracer = start.elapsed();
+        self.timing.end();
+        Ok(())
     }
 
     /// Run recovery on the given crash image to obtain the accessed cache lines.
@@ -601,6 +631,7 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
         hash: &ComboCrashImageHash,
         mem: &X86PersistentMemory,
     ) -> Result<AccessedMemory> {
+        let start = Instant::now();
         let trace_path = self
             .vm
             .trace_recovery(hash)
@@ -654,6 +685,7 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
             accessed.clone()
         };
         self.last_reads_heuristic = Some(accessed);
+        self.timing.reads_heuristic.push(start.elapsed());
 
         Ok(result)
     }
@@ -1060,7 +1092,7 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
 
         let processed_trace = replayer.process_trace(BufReader::new(trace_file));
 
-        self.timing_start_crash_image_generation = Instant::now();
+        let start = Instant::now();
 
         for entry in processed_trace {
             let trace_entry = entry?;
@@ -1190,6 +1222,8 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
             }
         }
 
+        self.timing.crash_image_generator = start.elapsed();
+
         let index_file = File::create(
             self.config
                 .output_dir
@@ -1253,6 +1287,8 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
             }
         }
 
+        self.timing.end();
+
         Ok((
             pmem_fences_or_flushes_with_writes,
             nvme_flushes_with_writes,
@@ -1265,8 +1301,6 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
         // Make sure that PANDA has booted the VM before.
         self.vm.ensure_boot_snapshot()?;
 
-        self.timing_start_semantic_state_generation = Instant::now();
-
         let (tx, rx) = channel();
 
         let mut states = HashMap::new();
@@ -1276,14 +1310,16 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
 
             let vm = self.vm.try_clone()?;
             pool.execute(move || {
+                let start = Instant::now();
                 let result = vm.extract_state(&image_hash);
+                let elapsed = start.elapsed();
 
-                tx.send((image_hash, result))
+                tx.send((image_hash, result, elapsed))
                     .expect("send semantic state extractor result");
             });
         }
 
-        for (image_hash, out) in rx.iter().take(self.crash_images.len()) {
+        for (image_hash, out, elapsed) in rx.iter().take(self.crash_images.len()) {
             let state = out?;
 
             if !state.successful {
@@ -1295,6 +1331,8 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
                 .or_insert(state)
                 .originating_images
                 .push(image_hash);
+
+            self.timing.state_extraction.push(elapsed);
         }
 
         // copy unique semantic states
@@ -1315,7 +1353,7 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
             .context("failed writing semantic_states/index.yaml")?;
 
         self.semantic_states = states;
-        self.timing_end_semantic_state_generation = Instant::now();
+        self.timing.end();
         Ok(())
     }
 
@@ -1323,20 +1361,8 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
         self.failed_recovery_count
     }
 
-    pub fn get_timing_trace(&self) -> Instant {
-        self.timing_start_trace
-    }
-
-    pub fn get_timing_start_crash_image_generation(&self) -> Instant {
-        self.timing_start_crash_image_generation
-    }
-
-    pub fn get_timing_start_semantic_state_generation(&self) -> Instant {
-        self.timing_start_semantic_state_generation
-    }
-
-    pub fn get_timing_end_semantic_state_generation(&self) -> Instant {
-        self.timing_end_semantic_state_generation
+    pub fn timing(&self) -> &Timing {
+        &self.timing
     }
 
     /// Add a warning at the specified trace id.

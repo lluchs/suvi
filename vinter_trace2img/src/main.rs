@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Write};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::Duration;
 
 use colored::Colorize;
 use itertools::Itertools;
@@ -120,7 +120,7 @@ struct JSONData {
     failed_recoveries: usize,
     trace_ms: u128,
     crash_image_ms: u128,
-    semantic_state_ms: u128,
+    semantic_state_ms: Vec<u128>,
     total_ms: u128,
 }
 
@@ -526,8 +526,6 @@ fn run_test2<V: VMM>(
         ))?;
     }
 
-    let now = Instant::now();
-
     let mut text_warnings: HashMap<WarningType, Vec<String>> = HashMap::new();
 
     for (what, fences) in &gen.warnings {
@@ -545,6 +543,7 @@ fn run_test2<V: VMM>(
             .push(missmatch.to_string());
     }
 
+    let timing = gen.timing();
     let json_data = JSONData {
         vm,
         test: test.file_stem().unwrap().to_str().unwrap().to_string(),
@@ -555,37 +554,14 @@ fn run_test2<V: VMM>(
         semantic_states: gen.semantic_states.len(),
         warnings: text_warnings,
         failed_recoveries: gen.get_failed_recovery_count(),
-        trace_ms: if rerun_config.trace {
-            if !rerun_config.crash_image {
-                if !rerun_config.semantic_state {
-                    now
-                } else {
-                    gen.get_timing_start_semantic_state_generation()
-                }
-            } else {
-                gen.get_timing_start_crash_image_generation()
-            }
-            .duration_since(gen.get_timing_trace())
-            .as_millis()
-        } else {
-            0
-        },
-        crash_image_ms: if rerun_config.crash_image {
-            if !rerun_config.semantic_state {
-                now
-            } else {
-                gen.get_timing_start_semantic_state_generation()
-            }
-            .duration_since(gen.get_timing_start_crash_image_generation())
-            .as_millis()
-        } else {
-            0
-        },
-        semantic_state_ms: gen
-            .get_timing_end_semantic_state_generation()
-            .duration_since(gen.get_timing_start_semantic_state_generation())
-            .as_millis(),
-        total_ms: now.duration_since(gen.get_timing_trace()).as_millis(),
+        trace_ms: timing.tracer.as_millis(),
+        crash_image_ms: timing.crash_image_generator.as_millis(),
+        semantic_state_ms: timing
+            .state_extraction
+            .iter()
+            .map(|d| d.as_millis())
+            .collect(),
+        total_ms: timing.total_real().as_millis(),
     };
 
     let output_file = File::create(gen.output_dir().join("output.yaml"))?;
@@ -596,51 +572,31 @@ fn run_test2<V: VMM>(
         gen.semantic_states.len(),
         gen.get_failed_recovery_count()
     ));
+    let timing = gen.timing();
     if verbose {
         gen.log("Durations:");
+        gen.log(&format!("  Tracer: {}", timing.tracer.mmss(),));
         gen.log(&format!(
-            "Trace: {}",
-            if rerun_config.trace {
-                if !rerun_config.crash_image {
-                    if !rerun_config.semantic_state {
-                        now
-                    } else {
-                        gen.get_timing_start_semantic_state_generation()
-                    }
-                } else {
-                    gen.get_timing_start_crash_image_generation()
-                }
-                .duration_since(gen.get_timing_trace())
-                .mmss()
-            } else {
-                "00:00".to_string()
-            },
+            "  Crash image generator: {}",
+            timing.crash_image_generator.mmss(),
         ));
         gen.log(&format!(
-            "Crash Image Generation: {}",
-            if rerun_config.crash_image {
-                if !rerun_config.semantic_state {
-                    now
-                } else {
-                    gen.get_timing_start_semantic_state_generation()
-                }
-                .duration_since(gen.get_timing_start_crash_image_generation())
-                .mmss()
-            } else {
-                "00:00".to_string()
-            },
+            "    Reads heuristic: {}",
+            timing.reads_heuristic.iter().sum::<Duration>().mmss(),
         ));
         gen.log(&format!(
-            "Semantic State Extraction: {}",
-            gen.get_timing_end_semantic_state_generation()
-                .duration_since(gen.get_timing_start_semantic_state_generation())
+            "  Semantic state extraction: {} seq, {} max",
+            timing.state_extraction.iter().sum::<Duration>().mmss(),
+            timing
+                .state_extraction
+                .iter()
+                .max()
+                .copied()
+                .unwrap_or_default()
                 .mmss(),
         ));
     }
-    gen.log(&format!(
-        "Total Duration: {}",
-        now.duration_since(gen.get_timing_trace()).mmss()
-    ));
+    gen.log(&format!("Total duration: {}", timing.total_real().mmss()));
     if json {
         let serialized_json = serde_json::to_string(&json_data).unwrap();
         println!("{}", serialized_json);
