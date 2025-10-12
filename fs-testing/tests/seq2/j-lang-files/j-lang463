@@ -1,0 +1,14 @@
+
+
+
+# run
+open foo O_RDWR|O_CREAT 0777
+checkpoint 1
+dwrite foo 0 4096
+mkdir A 0777
+open Afoo O_RDWR|O_CREAT 0777
+close Afoo
+
+checkpoint 2
+rename Afoo Abar
+checkpoint 3

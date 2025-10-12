@@ -1,0 +1,13 @@
+
+
+
+# run
+mkdir A 0777
+opendir A 0777
+close A
+checkpoint 1
+rename A B
+
+checkpoint 2
+mkdir A 0777
+checkpoint 3

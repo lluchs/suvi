@@ -1,0 +1,13 @@
+
+
+
+# run
+open foo O_RDWR|O_CREAT 0777
+close foo
+checkpoint 1
+remove foo
+open foo O_RDWR|O_CREAT 0777
+
+checkpoint 2
+dwrite foo 0 4096
+checkpoint 3

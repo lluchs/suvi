@@ -1,0 +1,12 @@
+
+
+
+# run
+open foo O_RDWR|O_CREAT 0777
+write foo 0 4096
+checkpoint 1
+truncate foo 256
+
+checkpoint 2
+dwrite foo 4096 4096
+checkpoint 3

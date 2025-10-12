@@ -1,0 +1,16 @@
+
+
+
+# run
+open foo O_RDWR|O_CREAT 0777
+write foo 0 4096
+checkpoint 1
+falloc foo FALLOC_FL_KEEP_SIZE 3072 2048
+mkdir A 0777
+open Abar O_RDWR|O_CREAT 0777
+close Abar
+
+checkpoint 2
+rename Abar bar
+checkpoint 3
+close foo

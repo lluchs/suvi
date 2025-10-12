@@ -1,0 +1,14 @@
+
+
+
+# run
+mkdir A 0777
+open Abar O_RDWR|O_CREAT 0777
+close Abar
+checkpoint 1
+remove Abar
+open foo O_RDWR|O_CREAT 0777
+
+checkpoint 2
+dwrite foo 0 4096
+checkpoint 3

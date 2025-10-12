@@ -1,0 +1,15 @@
+
+
+
+# run
+open foo O_RDWR|O_CREAT 0777
+close foo
+checkpoint 1
+remove foo
+mkdir A 0777
+open Afoo O_RDWR|O_CREAT 0777
+
+checkpoint 2
+link Afoo Abar
+checkpoint 3
+close Afoo

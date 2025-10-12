@@ -1,0 +1,13 @@
+
+
+
+# run
+open foo O_RDWR|O_CREAT 0777
+write foo 0 4096
+checkpoint 1
+falloc foo FALLOC_FL_KEEP_SIZE 4096 4096
+close foo
+
+checkpoint 2
+unlink foo
+checkpoint 3

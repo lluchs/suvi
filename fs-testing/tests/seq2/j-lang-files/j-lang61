@@ -1,0 +1,14 @@
+
+
+
+# run
+checkpoint 1
+open foo O_RDWR|O_CREAT 0777
+mkdir A 0777
+opendir A 0777
+close A
+
+checkpoint 2
+rename A B
+checkpoint 3
+close foo

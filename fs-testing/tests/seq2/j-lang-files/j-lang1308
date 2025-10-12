@@ -1,0 +1,16 @@
+
+
+
+# run
+mkdir A 0777
+open bar O_RDWR|O_CREAT 0777
+close bar
+checkpoint 1
+rename bar Abar
+open foo O_RDWR|O_CREAT 0777
+write foo 0 4096
+
+checkpoint 2
+truncate foo 0
+checkpoint 3
+close foo

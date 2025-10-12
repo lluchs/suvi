@@ -1,0 +1,11 @@
+
+
+
+# run
+mkdir A 0777
+checkpoint 1
+rmdir A
+
+checkpoint 2
+rmdir A
+checkpoint 3

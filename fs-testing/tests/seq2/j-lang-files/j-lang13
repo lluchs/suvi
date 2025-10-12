@@ -1,0 +1,15 @@
+
+
+
+# run
+mkdir A 0777
+checkpoint 1
+open Afoo O_RDWR|O_CREAT 0777
+open foo O_RDWR|O_CREAT 0777
+write foo 0 4096
+
+checkpoint 2
+falloc foo FALLOC_FL_KEEP_SIZE 4096 4096
+checkpoint 3
+close Afoo
+close foo

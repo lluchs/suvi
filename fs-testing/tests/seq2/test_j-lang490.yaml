@@ -1,0 +1,7 @@
+checkpoint_range:
+- 2
+- 3
+dump_cmd_suffix: 'true'
+trace_cmd_suffix: printf '\n\n\n# run\nopen foo O_RDWR|O_CREAT 0777\ncheckpoint 1\ndwrite
+  foo 0 4096\nmkdir A 0777\nopen Afoo O_RDWR|O_CREAT 0777\nwrite Afoo 0 4096\n\ncheckpoint
+  2\ntruncate Afoo 0\ncheckpoint 3\nclose Afoo\n' | (cd /mnt && jlang)

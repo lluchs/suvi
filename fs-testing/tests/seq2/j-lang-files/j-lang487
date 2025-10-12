@@ -1,0 +1,15 @@
+
+
+
+# run
+mkdir A 0777
+open Afoo O_RDWR|O_CREAT 0777
+write Afoo 0 4096
+checkpoint 1
+dwrite Afoo 0 1024
+opendir A 0777
+close A
+
+checkpoint 2
+rename A B
+checkpoint 3

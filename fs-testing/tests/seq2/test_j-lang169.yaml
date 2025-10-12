@@ -1,0 +1,8 @@
+checkpoint_range:
+- 2
+- 3
+dump_cmd_suffix: 'true'
+trace_cmd_suffix: printf '\n\n\n# run\nmkdir A 0777\nopen Afoo O_RDWR|O_CREAT 0777\nwrite
+  Afoo 0 4096\ncheckpoint 1\nfalloc Afoo FALLOC_FL_KEEP_SIZE 3072 2048\n\ncheckpoint
+  2\nfalloc Afoo FALLOC_FL_KEEP_SIZE 5120 4096\ncheckpoint 3\nclose Afoo\n' | (cd
+  /mnt && jlang)

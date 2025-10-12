@@ -1,0 +1,16 @@
+
+
+
+# run
+mkdir A 0777
+opendir A 0777
+close A
+checkpoint 1
+rename A B
+mkdir A 0777
+open Afoo O_RDWR|O_CREAT 0777
+close Afoo
+
+checkpoint 2
+unlink Afoo
+checkpoint 3

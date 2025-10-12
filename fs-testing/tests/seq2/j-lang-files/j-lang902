@@ -1,0 +1,13 @@
+
+
+
+# run
+open bar O_RDWR|O_CREAT 0777
+close bar
+checkpoint 1
+remove bar
+
+checkpoint 2
+open foo O_RDWR|O_CREAT 0777
+checkpoint 3
+close foo

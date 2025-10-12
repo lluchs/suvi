@@ -1,0 +1,16 @@
+
+
+
+# run
+mkdir A 0777
+open bar O_RDWR|O_CREAT 0777
+checkpoint 1
+link bar Abar
+open Abar O_RDWR|O_CREAT 0777
+close bar
+unlink bar
+
+checkpoint 2
+link Abar bar
+checkpoint 3
+close Abar
