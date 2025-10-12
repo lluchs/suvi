@@ -30,6 +30,9 @@ pub trait MemoryImage: Deref<Target = [u8]> + DerefMut + std::marker::Sized {
 
     /// Invalidate a memoized hash when modifying the image.
     fn invalidate_hash(&mut self, range: Range<usize>);
+
+    /// Set memo_hash level. This invalidates the full range.
+    fn set_memo_hash_level(&mut self, memo_log2: u32);
 }
 
 macro_rules! memo_hash_impls {
@@ -44,6 +47,10 @@ macro_rules! memo_hash_impls {
 
         fn hash(&self) -> [u8; 32] {
             self.memo_hash.hash(self.deref()).into()
+        }
+
+        fn set_memo_hash_level(&mut self, memo_log2: u32) {
+            self.memo_hash = MemoHash::new(memo_log2, self.len());
         }
     };
 }

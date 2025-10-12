@@ -61,32 +61,39 @@ fn bench_images_persist(c: &mut Criterion) {
 fn bench_images_clone_memo_hash(c: &mut Criterion) {
     let mut group = c.benchmark_group("MemoryImage clone and memo hash");
     for &size in [5 * MB, 100 * MB].iter() {
-        macro_rules! bench {
-            ($name: expr, $cons: expr) => {
-                group.bench_with_input(BenchmarkId::new($name, size), &size, |b, _size| {
-                    let mut image = $cons;
-                    image.fill(0xFF);
-                    image.memoize_hash();
-                    b.iter_batched_ref(
-                        || (),
-                        |_| {
-                            let mut clone = image.try_clone().unwrap();
-                            let off = 1 << 15;
-                            clone[off] = 42;
-                            clone.invalidate_hash(off..(off + 1));
-                            clone.hash()
+        for memo_log2 in 1..=10 {
+            macro_rules! bench {
+                ($name: expr, $cons: expr) => {
+                    group.bench_with_input(
+                        BenchmarkId::new($name, format!("size={} level={}", size, memo_log2)),
+                        &size,
+                        |b, _size| {
+                            let mut image = $cons;
+                            image.set_memo_hash_level(memo_log2);
+                            image.fill(0xFF);
+                            image.memoize_hash();
+                            b.iter_batched_ref(
+                                || (),
+                                |_| {
+                                    let mut clone = image.try_clone().unwrap();
+                                    let off = 1 << 15;
+                                    clone[off] = 42;
+                                    clone.invalidate_hash(off..(off + 1));
+                                    clone.hash()
+                                },
+                                BatchSize::LargeInput,
+                            )
                         },
-                        BatchSize::LargeInput,
-                    )
-                });
-            };
-        }
+                    );
+                };
+            }
 
-        bench!(
-            "mmap",
-            MemoryImageMmap::new_in(std::env::current_dir().unwrap(), size).unwrap()
-        );
-        bench!("Vec", MemoryImageVec::new(size));
+            bench!(
+                "mmap",
+                MemoryImageMmap::new_in(std::env::current_dir().unwrap(), size).unwrap()
+            );
+            bench!("Vec", MemoryImageVec::new(size));
+        }
     }
     group.finish();
 }
