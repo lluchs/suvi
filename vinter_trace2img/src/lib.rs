@@ -371,7 +371,7 @@ pub struct GenericCrashImageGenerator<V: VMM> {
     last_reads_heuristic: Option<AccessedMemory>,
     /// Enable more warnings.
     additional_warnings: bool,
-    is_json_output: bool,
+    quiet: bool,
     failed_recovery_count: usize,
     timing: Timing,
 }
@@ -423,7 +423,7 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
         mut output_dir: PathBuf,
         cov_dir: Option<PathBuf>,
         generator_options: CrashImageGeneratorOptions,
-        is_json_output: bool,
+        quiet: bool,
         generate_stacktrace: bool,
         additional_warnings: bool,
         rerun_config: PartialRerunConfig,
@@ -596,7 +596,7 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
             warnings: HashMap::new(),
             additional_warnings,
             last_reads_heuristic: None,
-            is_json_output,
+            quiet,
             failed_recovery_count: 0,
             timing: Timing::start(),
         })
@@ -604,7 +604,7 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
 
     pub fn log(&self, msg: &str) {
         writeln!(&self.log, "{}", msg).unwrap_or(());
-        if !self.is_json_output {
+        if !self.quiet {
             println!("{}> {}", self.config.test_name, msg);
         }
     }

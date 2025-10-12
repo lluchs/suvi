@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use colored::Colorize;
@@ -81,13 +82,13 @@ enum Commands {
         #[clap(long, default_value_t = CacheMode::Volatile)]
         cache_mode: CacheMode,
         #[clap(short, long)]
-        /// Create a JSON output instead of the default, human readable text
-        json: bool,
+        /// Write JSON output to this path.
+        json: Option<PathBuf>,
         #[clap(long)]
         /// Detect more warnings during analysis.
         additional_warnings: bool,
         #[clap(short, long)]
-        /// Show verbose duration timings (always included in json)
+        /// Show verbose duration timings
         verbose: bool,
         #[clap(short, long)]
         /// Store the kernel stacktrace in the trace. Default: true when using trace analysis or the FPT heuristic, false otherwise
@@ -120,6 +121,7 @@ struct JSONData {
     failed_recoveries: usize,
     trace_ms: u128,
     crash_image_ms: u128,
+    reads_heuristic_ms: Vec<u128>,
     semantic_state_ms: Vec<u128>,
     total_ms: u128,
 }
@@ -308,15 +310,19 @@ fn main() -> Result<()> {
             if kernel_stacktrace {
                 if let CrashImageGenerator::FailurePointTree = gen_config {
                     // With FPT, we always collect the kernel stacktrace in the trace, show warning
-                    if !json {
-                        println!(
-                            "The FPT heuristic always collects a kernel stacktrace. Ignoring flag."
-                        );
-                    }
+                    println!(
+                        "The FPT heuristic always collects a kernel stacktrace. Ignoring flag."
+                    );
                 } else {
                     tech_config.push_str("+ST");
                 }
             }
+
+            let json_file = if let Some(path) = json {
+                Some(Arc::new(File::create(path).context("create --json file")?))
+            } else {
+                None
+            };
 
             let realthreads = threads.unwrap_or_else(|| num_cpus::get());
             let real_out_dir = output_dir.unwrap_or(PathBuf::from("."));
@@ -334,6 +340,7 @@ fn main() -> Result<()> {
                 let tech_config = tech_config.clone();
                 let generator_options = generator_options.clone();
                 let localpool = pool.clone();
+                let json_file = json_file.clone();
 
                 pool.execute(move || {
                     if qemu_tracer {
@@ -344,7 +351,7 @@ fn main() -> Result<()> {
                             real_out_dir,
                             shared_cov_dir,
                             localpool,
-                            json,
+                            json_file,
                             kernel_stacktrace,
                             verbose,
                             additional_warnings,
@@ -360,7 +367,7 @@ fn main() -> Result<()> {
                             real_out_dir,
                             shared_cov_dir,
                             localpool,
-                            json,
+                            json_file,
                             kernel_stacktrace,
                             verbose,
                             additional_warnings,
@@ -387,7 +394,7 @@ fn run_test_combined<V: VMM>(
     output_dir: PathBuf,
     cov_dir: Option<PathBuf>,
     pool: ThreadPool,
-    json: bool,
+    json_file: Option<Arc<File>>,
     kernel_stacktrace: bool,
     verbose: bool,
     additional_warnings: bool,
@@ -401,7 +408,6 @@ fn run_test_combined<V: VMM>(
         test_config,
         output_dir,
         cov_dir,
-        json,
         kernel_stacktrace,
         additional_warnings,
         generator_options,
@@ -410,7 +416,15 @@ fn run_test_combined<V: VMM>(
     // The second stage manages parallel state extraction on the pool itself.
     // Run on independent threads to avoid blocking the pool.
     std::thread::spawn(move || {
-        let result = run_test2(result, rerun_config, json, verbose, vm, tech_config, &pool);
+        let result = run_test2(
+            result,
+            rerun_config,
+            json_file,
+            verbose,
+            vm,
+            tech_config,
+            &pool,
+        );
         tx.send(result.map(|_| ())).expect("send stage 2 result");
     });
 }
@@ -420,7 +434,6 @@ fn run_test1<V: VMM>(
     test_config: PathBuf,
     output_dir: PathBuf,
     cov_dir: Option<PathBuf>,
-    json: bool,
     kernel_stacktrace: bool,
     additional_warnings: bool,
     generator_options: CrashImageGeneratorOptions,
@@ -446,7 +459,7 @@ fn run_test1<V: VMM>(
         output_dir,
         cov_dir,
         generator_options,
-        json,
+        false,
         kernel_stacktrace,
         additional_warnings,
         rerun_config,
@@ -503,7 +516,7 @@ fn run_test2<V: VMM>(
         Vec<String>,
     )>,
     rerun_config: PartialRerunConfig,
-    json: bool,
+    json_file: Option<Arc<File>>,
     verbose: bool,
     vm: String,
     tech_config: String,
@@ -556,6 +569,11 @@ fn run_test2<V: VMM>(
         failed_recoveries: gen.get_failed_recovery_count(),
         trace_ms: timing.tracer.as_millis(),
         crash_image_ms: timing.crash_image_generator.as_millis(),
+        reads_heuristic_ms: timing
+            .reads_heuristic
+            .iter()
+            .map(|d| d.as_millis())
+            .collect(),
         semantic_state_ms: timing
             .state_extraction
             .iter()
@@ -597,9 +615,9 @@ fn run_test2<V: VMM>(
         ));
     }
     gen.log(&format!("Total duration: {}", timing.total_real().mmss()));
-    if json {
+    if let Some(file) = json_file {
         let serialized_json = serde_json::to_string(&json_data).unwrap();
-        println!("{}", serialized_json);
+        writeln!(&*file, "{}", serialized_json)?;
     }
     // TODO
     // gen.merge_cov_files()?;
