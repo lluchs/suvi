@@ -105,7 +105,7 @@ fn bench_images_clone_full_hash(c: &mut Criterion) {
                             let mut clone = image.try_clone().unwrap();
                             let off = 1 << 15;
                             clone[off] = 42;
-                            iroh_blake3::hash(&clone)
+                            blake3::hash(&clone)
                         },
                         BatchSize::LargeInput,
                     )
