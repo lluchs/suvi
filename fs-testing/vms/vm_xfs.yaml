@@ -5,13 +5,12 @@ commands:
   dump_cmd_prefix: 'mount -o dax,ro /dev/pmem0 /mnt && fs-dump --contents /mnt && umount /mnt && mount -o dax /dev/pmem0 /mnt'
 vm:
   pmem_start: 134217728 # 128 * 2**20
-  pmem_len: 16777216 # 16 * 2**20
-  mem: '256M'
+  pmem_len: 314572800 # 300 * 2**20
+  mem: '2G'
   prompt: '(/ # |.*---\[ end trace )' # note that the latter cuts of a bit from kernel stack traces, but we can live with that. Put everything in brackets because panda_expect.py runs `self.expectation_ends_re = re.compile(r'(.*)' + expectation)` and uses the first group
   qemu_args: [
-    '-m', '4G',
     '-cpu', 'max,fsgsbase=off', # enable clwb, clflushopt
-    '-append', 'console=ttyS0,115200n8 memmap=16M!128M loglevel=1',
+    '-append', 'console=ttyS0,115200n8 memmap=300M!128M loglevel=1',
    ]
   kernel: '../linux/mainline_build/arch/x86/boot/bzImage'
   initrd: '../initramfs/initramfs_mainline.cpio.gz'
