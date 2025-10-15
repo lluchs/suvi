@@ -28,7 +28,13 @@ initramfs_winefs.cpio.gz: $(INITRAMFS_DEPS) gcov_gather_on_test.sh
 
 # Newer busybox does not work with the old PMFS kernel.
 initramfs_pmfs.cpio.gz: $(INITRAMFS_DEPS) busybox_pmfs
-	BUSYBOX=./busybox_pmfs ./create-initramfs.sh > $@
+	rm -rf initramfs_pmfs
+	mkdir -p initramfs_pmfs/{bin,lib,init.d}
+	ln -s lib initramfs_pmfs/lib64
+	echo "export LD_LIBRARY_PATH=/lib" > initramfs_pmfs/init.d/lib
+	./copy-binary.sh `which fallocate` initramfs_pmfs
+	./copy-binary.sh `which truncate` initramfs_pmfs
+	BUSYBOX=./busybox_pmfs ./create-initramfs.sh initramfs_pmfs > $@
 	
 initramfs_mainline.cpio.gz: $(INITRAMFS_DEPS)
 	rm -rf initramfs_mainline
