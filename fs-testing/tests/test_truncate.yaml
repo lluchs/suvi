@@ -1,0 +1,3 @@
+trace_cmd_suffix: "yes | dd of=/mnt/myfile bs=4096 count=2 && sync && hypercall checkpoint 1 && truncate -s 2 /mnt/myfile && sync && hypercall checkpoint 2"
+checkpoint_range: [1, 2]
+dump_cmd_suffix: "echo test >> /mnt/myfile && rm -r /mnt/*"
