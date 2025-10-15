@@ -32,8 +32,9 @@ initramfs_pmfs.cpio.gz: $(INITRAMFS_DEPS) busybox_pmfs
 	
 initramfs_mainline.cpio.gz: $(INITRAMFS_DEPS)
 	rm -rf initramfs_mainline
-	mkdir -p initramfs_mainline/{bin,lib}
+	mkdir -p initramfs_mainline/{bin,lib,init.d}
 	ln -s lib initramfs_mainline/lib64
+	echo "export LD_LIBRARY_PATH=/lib" > initramfs_mainline/init.d/lib
 	./copy-binary.sh `which mkfs.ext4` initramfs_mainline
 	./copy-binary.sh `which fsck.ext4` initramfs_mainline
 	./copy-binary.sh `which mkfs.xfs` initramfs_mainline
