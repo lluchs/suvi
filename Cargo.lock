@@ -1383,6 +1383,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "suvi"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "colored",
+ "itertools 0.13.0",
+ "memory_image",
+ "num_cpus",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "suvi_pipeline",
+ "threadpool",
+ "vinter_common",
+]
+
+[[package]]
+name = "suvi_pipeline"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bitvec",
+ "clap",
+ "colored",
+ "fastrand",
+ "iroh-blake3",
+ "itertools 0.13.0",
+ "libc",
+ "memory_image",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tempdir",
+ "tempfile",
+ "threadpool",
+ "vinter_common",
+ "vinter_trace",
+]
+
+[[package]]
 name = "syn"
 version = "1.0.109"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1590,30 +1631,6 @@ dependencies = [
  "panda-re",
  "tempfile",
  "vinter_common",
-]
-
-[[package]]
-name = "vinter_trace2img"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bitvec",
- "clap",
- "colored",
- "fastrand",
- "iroh-blake3",
- "itertools 0.13.0",
- "libc",
- "memory_image",
- "num_cpus",
- "serde",
- "serde_json",
- "serde_yaml",
- "tempdir",
- "tempfile",
- "threadpool",
- "vinter_common",
- "vinter_trace",
 ]
 
 [[package]]

@@ -1,5 +1,5 @@
 [package]
-name = "vinter_trace2img"
+name = "suvi_pipeline"
 version = "0.1.0"
 edition = "2021"
 
@@ -17,8 +17,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 tempfile.workspace = true
+threadpool.workspace = true
 libc = "0.2"
 fastrand = "2.3"
-num_cpus = "1.16.0"
-threadpool = "1.8"
 tempdir = "0.3.7"

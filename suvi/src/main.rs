@@ -9,7 +9,7 @@ use colored::Colorize;
 use itertools::Itertools;
 use threadpool::ThreadPool;
 use vinter_common::trace::PmemTraceEntry;
-use vinter_trace2img::vm::{Panda, Qemu, VMM};
+use suvi_pipeline::vm::{Panda, Qemu, VMM};
 
 use std::sync::mpsc::{channel, Sender};
 
@@ -26,7 +26,7 @@ use vinter_common::{
     config::{CacheMode, CrashImageGenerator, CrashImageGeneratorOptions},
     trace::TraceEntry,
 };
-use vinter_trace2img::{
+use suvi_pipeline::{
     AccessedMemory, DisplayDirtyCacheLine, GenericCrashImageGenerator, MemoryReplayer, NvmeDevice,
     PartialRerunConfig, WarningType, X86PersistentMemory,
 };

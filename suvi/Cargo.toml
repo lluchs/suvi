@@ -1,0 +1,18 @@
+[package]
+name = "suvi"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+vinter_common = { path = "../vinter_common" }
+memory_image = { path = "../memory_image" }
+suvi_pipeline = { path = "../suvi_pipeline" }
+anyhow.workspace = true
+clap.workspace = true
+colored.workspace = true
+itertools.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+threadpool.workspace = true
+num_cpus = "1.16.0"

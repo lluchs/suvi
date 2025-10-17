@@ -1,10 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
+	"suvi",
+	"suvi_pipeline",
 	"vinter_common",
 	"vinter_plugin",
 	"vinter_trace",
-	"vinter_trace2img",
 	"vinter_report",
 	"memory_image",
 ]
@@ -24,6 +25,7 @@ serde_json = "1.0.134"
 serde = { version = "1.0", features = ["derive"] }
 serde_yaml = "0.9"
 tempfile = "3.14.0"
+threadpool = "1.8"
 
 
 [profile.release]
