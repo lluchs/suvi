@@ -12,8 +12,8 @@ use colored::{ColoredString, Colorize};
 use itertools::Itertools;
 use memory_image::{MemoryImage, MemoryImageMmap};
 use serde::Serialize;
-use vinter_common::trace::{PmemTraceEntry, TraceEntry};
-use vinter_common::{
+use suvi_common::trace::{PmemTraceEntry, TraceEntry};
+use suvi_common::{
     config::{CacheMode, CrashImageGeneratorOptions},
     trace, CrashMetadata, IncludeNT, PMCrashPersistenceType,
 };

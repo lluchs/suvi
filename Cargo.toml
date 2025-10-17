@@ -3,7 +3,7 @@ resolver = "2"
 members = [
 	"suvi",
 	"suvi_pipeline",
-	"vinter_common",
+	"suvi_common",
 	"vinter_plugin",
 	"vinter_trace",
 	"vinter_report",

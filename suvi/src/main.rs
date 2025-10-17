@@ -8,7 +8,7 @@ use std::time::Duration;
 use colored::Colorize;
 use itertools::Itertools;
 use threadpool::ThreadPool;
-use vinter_common::trace::PmemTraceEntry;
+use suvi_common::trace::PmemTraceEntry;
 use suvi_pipeline::vm::{Panda, Qemu, VMM};
 
 use std::sync::mpsc::{channel, Sender};
@@ -17,12 +17,12 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 
-use vinter_common::{
+use suvi_common::{
     ComboCrashImage, ComboCrashImageHash, HeuristicState, Mmss, PMCrashPersistenceType,
 };
 
 use memory_image::MemoryImageMmap;
-use vinter_common::{
+use suvi_common::{
     config::{CacheMode, CrashImageGenerator, CrashImageGeneratorOptions},
     trace::TraceEntry,
 };

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 
-use vinter_common::trace::{new_trace_writer_bin, Metadata, PmemTraceEntry, TraceEntry};
+use suvi_common::trace::{new_trace_writer_bin, Metadata, PmemTraceEntry, TraceEntry};
 
 mod disasm;
 use disasm::disassemble_at;

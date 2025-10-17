@@ -1,4 +1,4 @@
-use vinter_common::fptree::FailurePointTree;
+use suvi_common::fptree::FailurePointTree;
 
 fn main() {
     let mut tree = FailurePointTree::new();

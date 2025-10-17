@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use threadpool::ThreadPool;
 use vm::VMM;
 
-use vinter_common::trace::{NvmeTraceEntry, PmemTraceEntry};
-use vinter_common::{
+use suvi_common::trace::{NvmeTraceEntry, PmemTraceEntry};
+use suvi_common::{
     ComboCrashImage, ComboCrashImageHash, CrashImageHash, NVMeCrashPersistenceType,
     SemanticStateHash,
 };
@@ -22,7 +22,7 @@ use std::sync::mpsc::channel;
 use anyhow::{anyhow, bail, Context, Result};
 
 use memory_image::{MemoryImage, MemoryImageMmap};
-use vinter_common::{
+use suvi_common::{
     config::{CrashImageGenerator, CrashImageGeneratorOptions, Test, VMConfig},
     fptree::FailurePointTree,
     trace::{self, TraceEntry},

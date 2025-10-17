@@ -6,7 +6,7 @@ use std::{
 };
 use tracer::trace_vm;
 
-use vinter_common::{ComboCrashImageHash, SemanticState};
+use suvi_common::{ComboCrashImageHash, SemanticState};
 
 use crate::{concat_osstr, Config, ImageType, WorkDir};
 

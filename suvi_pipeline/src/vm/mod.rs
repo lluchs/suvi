@@ -1,7 +1,7 @@
 use anyhow::{bail, Context, Result};
 use std::{fs::File, io::BufReader, path::PathBuf, process::ExitStatus};
 
-use vinter_common::{
+use suvi_common::{
     trace::{self, TraceEntry},
     ComboCrashImageHash, SemanticState, SemanticStateHash,
 };

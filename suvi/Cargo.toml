@@ -4,7 +4,7 @@ version = "1.0.0"
 edition = "2021"
 
 [dependencies]
-vinter_common = { path = "../vinter_common" }
+suvi_common = { path = "../suvi_common" }
 memory_image = { path = "../memory_image" }
 suvi_pipeline = { path = "../suvi_pipeline" }
 anyhow.workspace = true

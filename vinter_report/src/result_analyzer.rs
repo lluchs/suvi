@@ -7,7 +7,7 @@ use std::fmt::Display;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use vinter_common::{
+use suvi_common::{
     config::Test, ComboCrashImage, ComboCrashImageHash, CrashMetadata, IncludeNT,
     PMCrashPersistenceType, SemanticState, SemanticStateHash,
 };

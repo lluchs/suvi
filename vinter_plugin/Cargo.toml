@@ -7,7 +7,7 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-vinter_common = { path = "../vinter_common" }
+suvi_common = { path = "../suvi_common" }
 
 crossbeam-channel = "0.5"
 lazy_static = "1.5"

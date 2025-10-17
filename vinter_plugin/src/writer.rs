@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 
-use vinter_common::trace::{NvmeTraceEntry, PmemTraceEntry, TraceEntry, TraceWriter};
+use suvi_common::trace::{NvmeTraceEntry, PmemTraceEntry, TraceEntry, TraceWriter};
 
 #[derive(Debug)]
 pub enum TraceMessage {

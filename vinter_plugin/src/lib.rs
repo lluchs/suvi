@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 use std::thread::JoinHandle;
 
-use vinter_common::trace::{
+use suvi_common::trace::{
     new_trace_writer_bin, Metadata, PmemTraceEntry, QEMUBeginWhere, TcgPluginConfig, TraceOption,
 };
 

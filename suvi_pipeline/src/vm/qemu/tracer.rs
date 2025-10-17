@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use vinter_common::config::{Test, VMConfig};
+use suvi_common::config::{Test, VMConfig};
 
 use anyhow::{anyhow, Context, Result};
 

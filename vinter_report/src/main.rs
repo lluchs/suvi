@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use colored::Colorize;
 use serde::Serialize;
 
-use vinter_common::Mmss;
+use suvi_common::Mmss;
 
 use vinter_report::ResultAnalyzer;
 use vinter_report::TraceAnalyzer;

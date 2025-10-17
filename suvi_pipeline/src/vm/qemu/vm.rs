@@ -7,8 +7,8 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use vinter_common::config::VMConfig;
-use vinter_common::trace::{QEMUBeginWhere, TcgPluginConfig, TraceOption};
+use suvi_common::config::VMConfig;
+use suvi_common::trace::{QEMUBeginWhere, TcgPluginConfig, TraceOption};
 
 const QEMU_BIN_DIR: &str = "qemu_bin";
 const QEMU_SYSTEM_BIN: &str = "qemu-system-x86_64";

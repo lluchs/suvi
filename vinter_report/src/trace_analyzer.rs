@@ -5,13 +5,13 @@ use std::{collections::HashMap, fs::File, io::BufReader, path::PathBuf, time::In
 
 use anyhow::{bail, Context, Result};
 use colored::Colorize;
-use vinter_common::trace::PmemTraceEntry;
-use vinter_common::{
+use suvi_common::trace::PmemTraceEntry;
+use suvi_common::{
     fptree::FailurePointTree,
     trace::{self, TraceEntry},
     Bug,
 };
-use vinter_common::{BugType, FPTBug};
+use suvi_common::{BugType, FPTBug};
 
 use crate::stacktrace::init_addr2line;
 use crate::CACHELINE_SIZE;

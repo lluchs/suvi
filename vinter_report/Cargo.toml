@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-vinter_common = { path = "../vinter_common" }
+suvi_common = { path = "../suvi_common" }
 
 anyhow.workspace = true
 clap.workspace = true

@@ -1395,9 +1395,24 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "suvi_common",
  "suvi_pipeline",
  "threadpool",
- "vinter_common",
+]
+
+[[package]]
+name = "suvi_common"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bincode",
+ "bincode_derive",
+ "clap",
+ "enumset",
+ "hex",
+ "iroh-blake3",
+ "serde",
+ "snap",
 ]
 
 [[package]]
@@ -1416,10 +1431,10 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "suvi_common",
  "tempdir",
  "tempfile",
  "threadpool",
- "vinter_common",
  "vinter_trace",
 ]
 
@@ -1578,21 +1593,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d63556a25bae6ea31b52e640d7c41d1ab27faba4ccb600013837a3d0b3994ca1"
 
 [[package]]
-name = "vinter_common"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bincode",
- "bincode_derive",
- "clap",
- "enumset",
- "hex",
- "iroh-blake3",
- "serde",
- "snap",
-]
-
-[[package]]
 name = "vinter_plugin"
 version = "0.1.0"
 dependencies = [
@@ -1600,7 +1600,7 @@ dependencies = [
  "enumset",
  "iced-x86",
  "lazy_static",
- "vinter_common",
+ "suvi_common",
 ]
 
 [[package]]
@@ -1616,7 +1616,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
- "vinter_common",
+ "suvi_common",
 ]
 
 [[package]]
@@ -1629,8 +1629,8 @@ dependencies = [
  "iced-x86",
  "lazy_static",
  "panda-re",
+ "suvi_common",
  "tempfile",
- "vinter_common",
 ]
 
 [[package]]

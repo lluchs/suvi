@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{anyhow, bail, Context, Result};
 use tempdir::TempDir;
-use vinter_common::{ComboCrashImageHash, SemanticState};
+use suvi_common::{ComboCrashImageHash, SemanticState};
 
 use crate::{create_tmp_image, Config, ImageType};
 
