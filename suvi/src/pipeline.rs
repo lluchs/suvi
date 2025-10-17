@@ -1,0 +1,414 @@
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::Write,
+    path::PathBuf,
+    sync::{mpsc::channel, mpsc::Sender, Arc},
+    time::Duration,
+};
+
+use anyhow::{Context, Result};
+use serde::Serialize;
+use suvi_common::{
+    config::{CacheMode, CrashImageGenerator, CrashImageGeneratorOptions},
+    Mmss,
+};
+use suvi_pipeline::{
+    vm::{Panda, Qemu, VMM},
+    GenericCrashImageGenerator, PartialRerunConfig, WarningType,
+};
+use threadpool::ThreadPool;
+
+#[derive(Debug, Serialize)]
+pub struct JSONData {
+    vm: String,
+    test: String,
+    tech: String,
+    pmem_fences: usize,
+    nvme_flushes: usize,
+    crash_images: usize,
+    semantic_states: usize,
+    warnings: HashMap<WarningType, Vec<String>>,
+    failed_recoveries: usize,
+    trace_ms: u128,
+    crash_image_ms: u128,
+    reads_heuristic_ms: Vec<u128>,
+    semantic_state_ms: Vec<u128>,
+    total_ms: u128,
+}
+
+pub fn analyze(
+    vm_config: PathBuf,
+    test_config: Vec<PathBuf>,
+    output_dir: Option<PathBuf>,
+    threads: Option<usize>,
+    cov_dir: Option<PathBuf>,
+    generator: Option<String>,
+    cache_mode: CacheMode,
+    json: Option<PathBuf>,
+    additional_warnings: bool,
+    verbose: bool,
+    kernel_stacktrace: bool,
+    trace: bool,
+    crash_image: bool,
+    semantic_state: bool,
+    qemu_tracer: bool,
+) -> Result<()> {
+    // if no flag is set, we run the full analysis. Enable all steps.
+    let rerun_config = if !trace && !crash_image && !semantic_state {
+        PartialRerunConfig {
+            full: true,
+            trace: true,
+            crash_image: true,
+            semantic_state: true,
+        }
+    } else {
+        PartialRerunConfig {
+            full: false,
+            trace,
+            crash_image,
+            semantic_state,
+        }
+    };
+
+    let mut gen_config = CrashImageGenerator::Heuristic;
+
+    if let Some(gen) = generator {
+        match &gen[..] {
+            "n" | "none" => {
+                gen_config = CrashImageGenerator::None;
+            }
+            "d" | "default" => {
+                gen_config = CrashImageGenerator::Heuristic;
+            }
+            "f" | "fpt" => {
+                gen_config = CrashImageGenerator::FailurePointTree;
+            }
+            _ => {
+                println!(
+                    "Invalid generator specified. Supported options: (n)one, (d)efault, (f)pt"
+                );
+                return Ok(());
+            }
+        }
+    }
+    let generator_options = CrashImageGeneratorOptions {
+        algorithm: gen_config,
+        cache_mode,
+        ..CrashImageGeneratorOptions::default()
+    };
+
+    let mut tech_config = gen_config.to_string();
+    if kernel_stacktrace {
+        if let CrashImageGenerator::FailurePointTree = gen_config {
+            // With FPT, we always collect the kernel stacktrace in the trace, show warning
+            println!("The FPT heuristic always collects a kernel stacktrace. Ignoring flag.");
+        } else {
+            tech_config.push_str("+ST");
+        }
+    }
+
+    let json_file = if let Some(path) = json {
+        Some(Arc::new(File::create(path).context("create --json file")?))
+    } else {
+        None
+    };
+
+    let realthreads = threads.unwrap_or_else(|| num_cpus::get());
+    let real_out_dir = output_dir.unwrap_or(PathBuf::from("."));
+    let pool = ThreadPool::new(realthreads);
+    let (tx, rx) = channel();
+
+    let shared_cov_dir = cov_dir;
+
+    for single_test in &test_config {
+        let txc = tx.clone();
+        let vm_config = vm_config.clone();
+        let single_test = single_test.clone();
+        let real_out_dir = real_out_dir.clone();
+        let shared_cov_dir = shared_cov_dir.clone();
+        let tech_config = tech_config.clone();
+        let generator_options = generator_options.clone();
+        let localpool = pool.clone();
+        let json_file = json_file.clone();
+
+        pool.execute(move || {
+            if qemu_tracer {
+                run_test_combined::<Qemu>(
+                    txc,
+                    vm_config,
+                    single_test,
+                    real_out_dir,
+                    shared_cov_dir,
+                    localpool,
+                    json_file,
+                    kernel_stacktrace,
+                    verbose,
+                    additional_warnings,
+                    generator_options,
+                    rerun_config,
+                    tech_config,
+                );
+            } else {
+                run_test_combined::<Panda>(
+                    txc,
+                    vm_config,
+                    single_test,
+                    real_out_dir,
+                    shared_cov_dir,
+                    localpool,
+                    json_file,
+                    kernel_stacktrace,
+                    verbose,
+                    additional_warnings,
+                    generator_options,
+                    rerun_config,
+                    tech_config,
+                )
+            }
+        });
+    }
+
+    for result in rx.iter().take(test_config.len()) {
+        result?
+    }
+    Ok(())
+}
+
+fn run_test_combined<V: VMM>(
+    tx: Sender<Result<()>>,
+    vm_config: PathBuf,
+    test_config: PathBuf,
+    output_dir: PathBuf,
+    cov_dir: Option<PathBuf>,
+    pool: ThreadPool,
+    json_file: Option<Arc<File>>,
+    kernel_stacktrace: bool,
+    verbose: bool,
+    additional_warnings: bool,
+    generator_options: CrashImageGeneratorOptions,
+    rerun_config: PartialRerunConfig,
+    tech_config: String,
+) {
+    let vm = vm_config.file_stem().unwrap().to_str().unwrap().to_string();
+    let result = run_test1::<V>(
+        vm_config,
+        test_config,
+        output_dir,
+        cov_dir,
+        kernel_stacktrace,
+        additional_warnings,
+        generator_options,
+        rerun_config,
+    );
+    // The second stage manages parallel state extraction on the pool itself.
+    // Run on independent threads to avoid blocking the pool.
+    std::thread::spawn(move || {
+        let result = run_test2(
+            result,
+            rerun_config,
+            json_file,
+            verbose,
+            vm,
+            tech_config,
+            &pool,
+        );
+        tx.send(result.map(|_| ())).expect("send stage 2 result");
+    });
+}
+
+fn run_test1<V: VMM>(
+    vm_config: PathBuf,
+    test_config: PathBuf,
+    output_dir: PathBuf,
+    cov_dir: Option<PathBuf>,
+    kernel_stacktrace: bool,
+    additional_warnings: bool,
+    generator_options: CrashImageGeneratorOptions,
+    rerun_config: PartialRerunConfig,
+) -> Result<(
+    GenericCrashImageGenerator<V>,
+    PathBuf,
+    usize,
+    usize,
+    Vec<String>,
+)> {
+    let mut fences_log_text = "fences";
+    if matches!(
+        generator_options.algorithm,
+        CrashImageGenerator::FailurePointTree
+    ) {
+        fences_log_text = "fences with writes";
+    }
+
+    let mut gen = GenericCrashImageGenerator::<V>::new(
+        vm_config,
+        test_config.clone(),
+        output_dir,
+        cov_dir,
+        generator_options,
+        false,
+        kernel_stacktrace,
+        additional_warnings,
+        rerun_config,
+    )?;
+
+    if rerun_config.trace {
+        gen.log("Tracing command...");
+        gen.trace_pre_failure()
+            .context("pre-failure tracing failed")?;
+        gen.log("Pre-failure trace finished.");
+    }
+
+    let mut pmem_fences_with_writes = 0;
+    let mut nvme_flushes_with_writes = 0;
+    let mut replay_image_missmatches = Vec::new();
+
+    if rerun_config.crash_image {
+        gen.log("Replaying trace...");
+
+        (
+            pmem_fences_with_writes,
+            nvme_flushes_with_writes,
+            replay_image_missmatches,
+        ) = gen.replay().context("replay failed")?;
+
+        gen.log(&format!(
+                "Replay finished. {} PMEM {} with writes, {} NVMe flushes with writes, {} crash images, {} warnings",
+                pmem_fences_with_writes,
+                fences_log_text,
+                nvme_flushes_with_writes,
+                gen.crash_images.len(),
+                gen.warnings.len()
+            ));
+        for (what, fences) in &gen.warnings {
+            gen.log(&format!("  {:?} x {}", what, fences.len()));
+        }
+    }
+
+    Ok((
+        gen,
+        test_config,
+        pmem_fences_with_writes,
+        nvme_flushes_with_writes,
+        replay_image_missmatches,
+    ))
+}
+
+fn run_test2<V: VMM>(
+    t1_result: Result<(
+        GenericCrashImageGenerator<V>,
+        PathBuf,
+        usize,
+        usize,
+        Vec<String>,
+    )>,
+    rerun_config: PartialRerunConfig,
+    json_file: Option<Arc<File>>,
+    verbose: bool,
+    vm: String,
+    tech_config: String,
+    pool: &ThreadPool,
+) -> Result<GenericCrashImageGenerator<V>> {
+    let (
+        mut gen,
+        test,
+        pmem_fences_with_writes,
+        nvme_flushes_with_writes,
+        replay_image_missmatches,
+    ) = t1_result?;
+
+    if rerun_config.semantic_state {
+        gen.log("Extracting semantic states...");
+        gen.extract_semantic_states(pool).context(format!(
+            "semantic state extraction for {} on {} failed",
+            vm,
+            test.file_stem().unwrap().to_str().unwrap().to_string()
+        ))?;
+    }
+
+    let mut text_warnings: HashMap<WarningType, Vec<String>> = HashMap::new();
+
+    for (what, fences) in &gen.warnings {
+        let mut vec = Vec::new();
+        for fence in fences {
+            vec.push(fence.to_string());
+        }
+        text_warnings.insert(what.clone(), vec);
+    }
+
+    for missmatch in replay_image_missmatches {
+        text_warnings
+            .entry(WarningType::ReplayImageMissmatch)
+            .or_insert_with(Vec::new)
+            .push(missmatch.to_string());
+    }
+
+    let timing = gen.timing();
+    let json_data = JSONData {
+        vm,
+        test: test.file_stem().unwrap().to_str().unwrap().to_string(),
+        tech: tech_config,
+        pmem_fences: pmem_fences_with_writes,
+        nvme_flushes: nvme_flushes_with_writes,
+        crash_images: gen.crash_images.len(),
+        semantic_states: gen.semantic_states.len(),
+        warnings: text_warnings,
+        failed_recoveries: gen.get_failed_recovery_count(),
+        trace_ms: timing.tracer.as_millis(),
+        crash_image_ms: timing.crash_image_generator.as_millis(),
+        reads_heuristic_ms: timing
+            .reads_heuristic
+            .iter()
+            .map(|d| d.as_millis())
+            .collect(),
+        semantic_state_ms: timing
+            .state_extraction
+            .iter()
+            .map(|d| d.as_millis())
+            .collect(),
+        total_ms: timing.total_real().as_millis(),
+    };
+
+    let output_file = File::create(gen.output_dir().join("output.yaml"))?;
+    serde_yaml::to_writer(&output_file, &json_data).context("failed writing output.yaml")?;
+
+    gen.log(&format!(
+        "State extraction finished. {} unique states, {} failed recovery attempts.",
+        gen.semantic_states.len(),
+        gen.get_failed_recovery_count()
+    ));
+    let timing = gen.timing();
+    if verbose {
+        gen.log("Durations:");
+        gen.log(&format!("  Tracer: {}", timing.tracer.mmss(),));
+        gen.log(&format!(
+            "  Crash image generator: {}",
+            timing.crash_image_generator.mmss(),
+        ));
+        gen.log(&format!(
+            "    Reads heuristic: {}",
+            timing.reads_heuristic.iter().sum::<Duration>().mmss(),
+        ));
+        gen.log(&format!(
+            "  Semantic state extraction: {} seq, {} max",
+            timing.state_extraction.iter().sum::<Duration>().mmss(),
+            timing
+                .state_extraction
+                .iter()
+                .max()
+                .copied()
+                .unwrap_or_default()
+                .mmss(),
+        ));
+    }
+    gen.log(&format!("Total duration: {}", timing.total_real().mmss()));
+    if let Some(file) = json_file {
+        let serialized_json = serde_json::to_string(&json_data).unwrap();
+        writeln!(&*file, "{}", serialized_json)?;
+    }
+    // TODO
+    // gen.merge_cov_files()?;
+
+    Ok(gen)
+}
