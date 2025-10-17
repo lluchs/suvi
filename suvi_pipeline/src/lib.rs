@@ -39,6 +39,7 @@ pub use pmem::{
 mod nvme;
 pub use nvme::NvmeDevice;
 
+pub mod tester;
 pub mod vm;
 
 enum ImageType {

@@ -21,3 +21,5 @@ threadpool.workspace = true
 libc = "0.2"
 fastrand = "2.3"
 tempdir = "0.3.7"
+addr2line = "0.21.0"
+pretty-hex = "0.4.1"

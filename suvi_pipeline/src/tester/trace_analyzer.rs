@@ -13,8 +13,8 @@ use suvi_common::{
 };
 use suvi_common::{BugType, FPTBug};
 
-use crate::stacktrace::init_addr2line;
-use crate::CACHELINE_SIZE;
+use super::stacktrace::init_addr2line;
+use super::CACHELINE_SIZE;
 
 pub struct TraceFilter {
     pub read: bool,
@@ -121,7 +121,7 @@ macro_rules! get_kernel_stacktrace {
                     "{:width$}{} {}",
                     "",
                     "pc:".bright_black(),
-                    $crate::stacktrace::print_frame(a2l, $metadata.pc),
+                    super::stacktrace::print_frame(a2l, $metadata.pc),
                     width = $padding,
                 )
                 .unwrap();
@@ -132,7 +132,7 @@ macro_rules! get_kernel_stacktrace {
                             "{:width$}{} {}",
                             "",
                             format!("#{}:", i + 1).bright_black(),
-                            $crate::stacktrace::print_frame(a2l, *addr),
+                            super::stacktrace::print_frame(a2l, *addr),
                             width = $padding,
                         )
                         .unwrap();
