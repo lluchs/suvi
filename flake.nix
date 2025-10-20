@@ -67,7 +67,7 @@
       pypanda = panda.packages.${system}.pypanda;
     };
 
-    hypercall = pkgs.callPackage ./vinter_trace/hypercall/default.nix { };
+    hypercall = pkgs.callPackage ./hypercall/default.nix { };
     fs-dump = pkgs.callPackage ./fs-testing/fs-dump/default.nix {
       inherit globset;
     };
@@ -112,9 +112,9 @@
         # Set up a plugin directory for PANDA
         dir=target/panda/x86_64-softmmu/panda/plugins
         mkdir -p "$dir"
-        [[ -e "$dir/panda_vinter_trace.so" ]] || ln -s "../../../../release/libvinter_trace.so" "$dir/panda_vinter_trace.so"
+        [[ -e "$dir/panda_suvi_trace.so" ]] || ln -s "../../../../release/libsuvi_panda_plugin.so" "$dir/panda_suvi_trace.so"
         export PANDA_DIR="$PWD/target/panda"
-        export VINTER_TRACE_CMD="$PWD/vinter_trace/vinter_trace.py"
+        export SUVI_PANDA_CMD="$PWD/suvi_panda_plugin/suvi_panda.py"
         # QEMU discovery
         export QEMU_BIN_DIR="${qemu-suvi}/bin"
         # Put python3Full first so that we don't get python3

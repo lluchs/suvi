@@ -1,5 +1,5 @@
 
-HYPERCALL ?= ../../vinter_trace/hypercall/hypercall
+HYPERCALL ?= ../../hypercall/hypercall
 FS_DUMP ?= ../fs-dump/target/x86_64-unknown-linux-musl/release/fs-dump
 JLANG ?= ../ace/jlang
 ZFS ?= ../zil-pmem/initramfs_zfs/bin

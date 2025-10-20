@@ -105,8 +105,8 @@ impl TraceVM {
         command.arg("-plugin");
         command.arg(
             plugin_config.to_qemu_plugin_arg_string(
-                &std::env::var("QEMU_VINTER_PLUGIN")
-                    .unwrap_or("target/release/libvinter_plugin.so".into()),
+                &std::env::var("SUVI_TCG_PLUGIN")
+                    .unwrap_or("target/release/libsuvi_tcg_plugin.so".into()),
             ),
         );
 

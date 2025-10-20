@@ -8,8 +8,8 @@ use std::{
 };
 
 use anyhow::{anyhow, bail, Context, Result};
-use tempdir::TempDir;
 use suvi_common::{ComboCrashImageHash, SemanticState};
+use tempdir::TempDir;
 
 use crate::{create_tmp_image, Config, ImageType};
 
@@ -340,13 +340,13 @@ fn adjacent_file(name: &OsStr) -> Option<PathBuf> {
 }
 
 fn trace_command() -> Result<Command> {
-    Ok(Command::new(match std::env::var_os("VINTER_TRACE_CMD") {
+    Ok(Command::new(match std::env::var_os("SUVI_PANDA_CMD") {
         Some(path) => PathBuf::from(path),
         None => {
-            if let Some(path) = adjacent_file(OsStr::new("vinter_trace.py")) {
+            if let Some(path) = adjacent_file(OsStr::new("suvi_panda.py")) {
                 path
             } else {
-                bail!("VINTER_TRACE_CMD is not set");
+                bail!("SUVI_PANDA_CMD is not set");
             }
         }
     }))

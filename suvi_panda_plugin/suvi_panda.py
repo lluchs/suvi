@@ -133,7 +133,7 @@ class PersistentMemoryTracer(ContextManager):
         self.panda.os = 'linux-64-myown'
         self.panda.set_os_name('linux-64-myown')
 
-        self.panda.load_plugin('vinter_trace', {
+        self.panda.load_plugin('suvi_trace', {
             'pmem_start': self.vm['pmem_start'],
             'pmem_len': self.vm['pmem_len'],
             'out_trace_file': trace_out,

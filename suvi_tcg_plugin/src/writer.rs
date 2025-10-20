@@ -55,7 +55,7 @@ struct TraceQueue<W: Write> {
 }
 
 fn write_entry<W: Write>(entry: TraceEntry, dst: &mut W) {
-    // if cfg!(vinter_trace_debug = "entry") {
+    // if cfg!(suvi_trace_debug = "entry") {
     //     println!("{:?}", entry);
     // } else {
     entry
@@ -215,14 +215,14 @@ pub fn writer_main<W: Write>(
         select! {
             recv(trace_recv) -> msg => {
                 let msg = msg.unwrap();
-                // if cfg!(vinter_trace_debug = "message") {
+                // if cfg!(suvi_trace_debug = "message") {
                 //     println!("{:?}", msg);
                 // } else {
                     q.insert(msg);
                 // }
             }
             recv(done_recv) -> _ => {
-                eprintln!("vinter_plugin: writer thread shut down");
+                eprintln!("suvi_tcg_plugin: writer thread shut down");
                 if q.queue.len() > 0 {
                     panic!("writer thread quit with queue non-empty");
                 }

@@ -1423,6 +1423,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "suvi_panda_plugin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crossbeam-channel",
+ "enumset",
+ "iced-x86",
+ "lazy_static",
+ "panda-re",
+ "suvi_common",
+ "tempfile",
+]
+
+[[package]]
 name = "suvi_pipeline"
 version = "0.1.0"
 dependencies = [
@@ -1441,10 +1455,21 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "suvi_common",
+ "suvi_panda_plugin",
  "tempdir",
  "tempfile",
  "threadpool",
- "vinter_trace",
+]
+
+[[package]]
+name = "suvi_tcg_plugin"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "enumset",
+ "iced-x86",
+ "lazy_static",
+ "suvi_common",
 ]
 
 [[package]]
@@ -1600,31 +1625,6 @@ name = "version-compare"
 version = "0.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d63556a25bae6ea31b52e640d7c41d1ab27faba4ccb600013837a3d0b3994ca1"
-
-[[package]]
-name = "vinter_plugin"
-version = "0.1.0"
-dependencies = [
- "crossbeam-channel",
- "enumset",
- "iced-x86",
- "lazy_static",
- "suvi_common",
-]
-
-[[package]]
-name = "vinter_trace"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "crossbeam-channel",
- "enumset",
- "iced-x86",
- "lazy_static",
- "panda-re",
- "suvi_common",
- "tempfile",
-]
 
 [[package]]
 name = "virtue"

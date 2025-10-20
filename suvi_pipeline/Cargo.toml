@@ -6,7 +6,7 @@ edition = "2021"
 [dependencies]
 suvi_common = { path = "../suvi_common" }
 memory_image = { path = "../memory_image" }
-vinter_trace = { path = "../vinter_trace" }
+suvi_panda_plugin = { path = "../suvi_panda_plugin" }
 anyhow.workspace = true
 bitvec.workspace = true
 blake3.workspace = true

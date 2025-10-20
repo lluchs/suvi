@@ -31,9 +31,9 @@ in
   };
 
   postPatch = ''
-    substituteInPlace vinter_trace2img/src/vm/qemu/vm.rs \
+    substituteInPlace suvi_pipeline/src/vm/qemu/vm.rs \
       --replace-fail '"qemu_bin"' '"${qemu-suvi}/bin"' \
-      --replace-fail 'target/release/libvinter_plugin.so' "$out/lib/libvinter_plugin.so"
+      --replace-fail 'target/release/libsuvi_tcg_plugin.so' "$out/lib/libsuvi_tcg_plugin.so"
   '';
 
   cargoLock.lockFile = ../Cargo.lock;

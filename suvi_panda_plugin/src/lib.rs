@@ -21,9 +21,9 @@ lazy_static! {
 }
 
 #[derive(PandaArgs)]
-#[name = "vinter_trace"]
+#[name = "suvi_trace"]
 struct Args {
-    #[arg(default = "vinter_trace.bin", about = "File to log trace results")]
+    #[arg(default = "trace.bin", about = "File to log trace results")]
     out_trace_file: String,
 
     #[arg(about = "Verbose print")]
@@ -57,7 +57,7 @@ struct Args {
 impl Default for Args {
     fn default() -> Self {
         Self {
-            out_trace_file: "vinter_trace.bin".to_string(),
+            out_trace_file: "trace.bin".to_string(),
             debug: false,
             pmem_start: 0,
             pmem_len: 0,

@@ -17,7 +17,7 @@ stdenv.mkDerivation {
   src = lib.fileset.toSource {
     root = ../.;
     fileset = globset.lib.globs ../. [
-      "vinter_trace/vinter_trace.py"
+      "suvi_panda_plugin/suvi_panda.py"
     ];
   };
 
@@ -43,18 +43,18 @@ stdenv.mkDerivation {
 
     mkdir -p "$out/bin" "$out/lib/panda/x86_64-softmmu/panda/plugins"
 
-    ln -s "${suvi-rust}/lib/libvinter_trace.so" "$out/lib/panda/x86_64-softmmu/panda/plugins/panda_vinter_trace.so"
+    ln -s "${suvi-rust}/lib/libsuvi_panda_plugin.so" "$out/lib/panda/x86_64-softmmu/panda/plugins/panda_suvi_trace.so"
 
-    ln -st "$out/bin" "${suvi-rust}"/bin/{vinter_trace2img,vinter_report}
-    cp -t "$out/bin" vinter_trace/vinter_trace.py
+    ln -st "$out/bin" "${suvi-rust}"/bin/suvi
+    cp -t "$out/bin" suvi_panda_plugin/suvi_panda.py
 
-    wrapProgram "$out/bin/vinter_trace.py" \
+    wrapProgram "$out/bin/suvi_panda.py" \
       --set PANDA_DIR "$out/lib/panda" \
       --set PYTHONPATH "$PYTHONPATH" \
       --prefix PATH : "${pkgs.python3Full}/bin:${pkgs.qemu-utils}/bin"
       
-    wrapProgram "$out/bin/vinter_trace2img" \
-      --set VINTER_TRACE_CMD "$out/bin/vinter_trace.py" \
+    wrapProgram "$out/bin/suvi" \
+      --set SUVI_PANDA_CMD "$out/bin/suvi_panda.py" \
       --prefix PATH : "${pkgs.qemu-utils}/bin"
 
     runHook postInstall

@@ -1,5 +1,5 @@
 [package]
-name = "vinter_trace"
+name = "suvi_panda_plugin"
 version = "0.1.0"
 edition = "2021"
 

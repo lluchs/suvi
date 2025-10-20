@@ -23,7 +23,7 @@ use writer::{writer_main, TraceMessage};
 #[no_mangle]
 pub static qemu_plugin_version: ffi::c_int = qp::QEMU_PLUGIN_VERSION as ffi::c_int;
 #[no_mangle]
-pub static vinter_trace_version: ffi::c_int = 1;
+pub static suvi_trace_version: ffi::c_int = 1;
 
 //------------------------------------------------------------------------------
 
@@ -269,17 +269,17 @@ fn hook_insn(insn: *mut qp::QemuPluginInsn) {
     let mut decoder = Decoder::new(64, data, DecoderOptions::NONE);
     let decoded_insn = decoder.decode();
     if decoded_insn.is_invalid() {
-        // if cfg!(vinter_trace_insn_invalid = "panic") {
+        // if cfg!(suvi_trace_insn_invalid = "panic") {
         //     panic!("invalid instruction: {:02x?}", data);
-        // } else if cfg!(vinter_trace_insn_invalid = "print") {
-        //     println!("vinter_plugin: invalid instruction: {:02x?}", data);
+        // } else if cfg!(suvi_trace_insn_invalid = "print") {
+        //     println!("suvi_tcg_plugin: invalid instruction: {:02x?}", data);
         //     // NOTE: this leaks memory
         //     let qemu_disas = unsafe {
         //         ffi::CStr::from_ptr(qp::qemu_plugin_insn_disas(insn))
         //             .to_str()
         //             .unwrap()
         //     };
-        //     println!("vinter_plugin:  {}", qemu_disas);
+        //     println!("suvi_tcg_plugin:  {}", qemu_disas);
         // }
         return;
     }
@@ -371,7 +371,7 @@ fn initialize_pmem_area() {
     }
     let mut data = match &conf.pmem_base_image_path {
         Some(path) => {
-            eprintln!("vinter_plugin: initialize pmem from file {:?}", path);
+            eprintln!("suvi_tcg_plugin: initialize pmem from file {:?}", path);
             let content = std::fs::read(path).unwrap();
             if content.len() != conf.pmem_len as usize {
                 panic!("pmem_base_image file has the wrong size");
@@ -379,7 +379,7 @@ fn initialize_pmem_area() {
             content
         }
         None => {
-            eprintln!("vinter_plugin: initialize pmem as zero");
+            eprintln!("suvi_tcg_plugin: initialize pmem as zero");
             vec![0u8; conf.pmem_len as usize]
         }
     };
@@ -393,7 +393,7 @@ fn initialize_pmem_area() {
             true,
         )
     };
-    eprintln!("vinter_plugin: pmem initialized");
+    eprintln!("suvi_tcg_plugin: pmem initialized");
 }
 
 fn write_pmem_area_to_file() {
@@ -420,11 +420,11 @@ fn write_pmem_area_to_file() {
     };
     match &conf.pmem_base_image_path {
         Some(path) => {
-            eprintln!("vinter_plugin: write pmem to file {:?}", path);
+            eprintln!("suvi_tcg_plugin: write pmem to file {:?}", path);
             std::fs::write(path, data).unwrap();
         }
         None => {
-            eprintln!("vinter_plugin: pmem not written to file");
+            eprintln!("suvi_tcg_plugin: pmem not written to file");
         }
     }
 }
@@ -562,7 +562,7 @@ pub extern "C" fn qemu_plugin_install(
 //------------------------------------------------------------------------------
 
 #[no_mangle]
-pub extern "C" fn vinter_trace_pci_nvme_read(
+pub extern "C" fn suvi_trace_pci_nvme_read(
     _c_cid: u16,
     _nsid: u32,
     _nlb: u32,
@@ -573,7 +573,7 @@ pub extern "C" fn vinter_trace_pci_nvme_read(
 }
 
 #[no_mangle]
-pub extern "C" fn vinter_trace_pci_nvme_write(
+pub extern "C" fn suvi_trace_pci_nvme_write(
     _c_cid: u16,
     _verb: *const ffi::c_char,
     _nsid: u32,
@@ -585,7 +585,7 @@ pub extern "C" fn vinter_trace_pci_nvme_write(
 }
 
 #[no_mangle]
-pub extern "C" fn vinter_trace_pci_nvme_io_cmd(
+pub extern "C" fn suvi_trace_pci_nvme_io_cmd(
     _cid: u16,
     _nsid: u32,
     _sqid: u16,
@@ -605,7 +605,7 @@ pub extern "C" fn vinter_trace_pci_nvme_io_cmd(
 }
 
 #[no_mangle]
-pub extern "C" fn vinter_trace_pci_nvme_blk_read(req: *const ffi::c_void, offset: u64) {
+pub extern "C" fn suvi_trace_pci_nvme_blk_read(req: *const ffi::c_void, offset: u64) {
     if should_trace(&CONFIG.read().unwrap(), TraceOption::NvmeRead) {
         send_msg(TraceMessage::PciNvmeBlkRead {
             req: req as u64,
@@ -615,7 +615,7 @@ pub extern "C" fn vinter_trace_pci_nvme_blk_read(req: *const ffi::c_void, offset
 }
 
 #[no_mangle]
-pub extern "C" fn vinter_trace_pci_nvme_blk_write(req: *const ffi::c_void, offset: u64) {
+pub extern "C" fn suvi_trace_pci_nvme_blk_write(req: *const ffi::c_void, offset: u64) {
     if should_trace(&CONFIG.read().unwrap(), TraceOption::NvmeWrite) {
         send_msg(TraceMessage::PciNvmeBlkWrite {
             req: req as u64,
@@ -625,10 +625,7 @@ pub extern "C" fn vinter_trace_pci_nvme_blk_write(req: *const ffi::c_void, offse
 }
 
 #[no_mangle]
-pub extern "C" fn vinter_trace_pci_nvme_enqueue_req_completion(
-    req: *const ffi::c_void,
-    status: u16,
-) {
+pub extern "C" fn suvi_trace_pci_nvme_enqueue_req_completion(req: *const ffi::c_void, status: u16) {
     let conf = CONFIG.read().unwrap();
     if (should_trace(&conf, TraceOption::NvmeRead) || should_trace(&conf, TraceOption::NvmeWrite))
         && status == 0
@@ -638,7 +635,7 @@ pub extern "C" fn vinter_trace_pci_nvme_enqueue_req_completion(
 }
 
 #[no_mangle]
-pub extern "C" fn vinter_trace_dma_blk_read(dbs: *const ffi::c_void, _offset: i64, bytes: i64) {
+pub extern "C" fn suvi_trace_dma_blk_read(dbs: *const ffi::c_void, _offset: i64, bytes: i64) {
     if should_trace(&CONFIG.read().unwrap(), TraceOption::NvmeRead) {
         send_msg(TraceMessage::DmaBlkRead {
             dbs: dbs as u64,
@@ -648,7 +645,7 @@ pub extern "C" fn vinter_trace_dma_blk_read(dbs: *const ffi::c_void, _offset: i6
 }
 
 #[no_mangle]
-pub extern "C" fn vinter_trace_dma_blk_write(
+pub extern "C" fn suvi_trace_dma_blk_write(
     dbs: *const ffi::c_void,
     _offset: i64,
     bytes: i64,
@@ -670,7 +667,7 @@ pub extern "C" fn vinter_trace_dma_blk_write(
 }
 
 #[no_mangle]
-pub extern "C" fn vinter_trace_dma_blk_io(req: *const ffi::c_void, dbs: *const ffi::c_void) {
+pub extern "C" fn suvi_trace_dma_blk_io(req: *const ffi::c_void, dbs: *const ffi::c_void) {
     let conf = CONFIG.read().unwrap();
     if should_trace(&conf, TraceOption::NvmeRead) || should_trace(&conf, TraceOption::NvmeWrite) {
         send_msg(TraceMessage::DmaBlkIo {

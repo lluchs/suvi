@@ -1,5 +1,5 @@
 IMG_SIZE=16777216
-VINTER_PATH=./../
+SUVI_PATH=./../
 
 ALL_CMDS=$(shell ls *.cmd)
 
@@ -8,7 +8,7 @@ ALL_IMGS=$(ALL_CMDS:.cmd=.img) clean.img
 all: $(ALL_IMGS)
 
 define call_panda
-	python3 ${VINTER_PATH}/target/release/vinter_trace.py --load-pmem ${1} --save-pmem $@ ${VINTER_PATH}/fs-testing/vms/vm_winefs_aged.yaml --run
+	python3 ${SUVI_PATH}/target/release/suvi_panda.py --load-pmem ${1} --save-pmem $@ ${SUVI_PATH}/fs-testing/vms/vm_winefs_aged.yaml --run
 endef
 
 .PHONY: clean

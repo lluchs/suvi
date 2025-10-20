@@ -30,7 +30,7 @@ enum Commands {
         /// include unpersisted lines in output
         #[clap(long)]
         include_unpersisted: bool,
-        /// trace file to process (from vinter_trace)
+        /// trace file to process
         #[clap(value_parser)]
         trace: PathBuf,
         /// output file for PMEM contents
@@ -88,7 +88,7 @@ enum Commands {
 
     /// Read a binary trace file and print a textual representation.
     ReadTrace {
-        /// trace file to process (from vinter_trace)
+        /// trace file to process
         #[clap(value_parser)]
         trace: PathBuf,
 
@@ -121,7 +121,7 @@ enum Commands {
 
     // Analyze a given Trace file
     AnalyzeTrace {
-        /// trace file to process (from vinter_trace)
+        /// trace file to process
         #[clap(value_parser)]
         trace: PathBuf,
 
@@ -144,7 +144,7 @@ enum Commands {
 
     // Analyze a given Test result
     AnalyzeResult {
-        /// Path to the test results (from vinter_trace2img)
+        /// Path to the test results
         #[clap(value_parser)]
         results: PathBuf,
         /// print diffs for potentially invalid states

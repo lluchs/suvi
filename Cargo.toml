@@ -4,8 +4,8 @@ members = [
 	"suvi",
 	"suvi_pipeline",
 	"suvi_common",
-	"vinter_plugin",
-	"vinter_trace",
+	"suvi_tcg_plugin",
+	"suvi_panda_plugin",
 	"memory_image",
 ]
 exclude = [
