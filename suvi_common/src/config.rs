@@ -33,20 +33,30 @@ pub struct VMConfig {
     pub vm: VM,
 }
 
+/// Selects the crash image generator heuristic.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize, ValueEnum)]
-pub enum CrashImageGenerator {
+pub enum Heuristic {
+    /// No heuristic, only random cutoff.
     None,
-    Heuristic,
-    FailurePointTree,
+    /// Suvi-Reads, based on recovery reads.
+    Reads,
+    /// Suvi-Fast, deduplication by stacktrace.
+    Fast,
 }
 
-impl Display for CrashImageGenerator {
+impl Display for Heuristic {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
-            CrashImageGenerator::None => write!(f, "None"),
-            CrashImageGenerator::Heuristic => write!(f, "Default"),
-            CrashImageGenerator::FailurePointTree => write!(f, "FPT"),
+            Heuristic::None => write!(f, "None"),
+            Heuristic::Reads => write!(f, "Reads"),
+            Heuristic::Fast => write!(f, "Fast"),
         }
+    }
+}
+
+impl Default for Heuristic {
+    fn default() -> Self {
+        Heuristic::Reads
     }
 }
 
@@ -69,7 +79,7 @@ impl Display for CacheMode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CrashImageGeneratorOptions {
     /// The crash image generator algorithm to use.
-    pub algorithm: CrashImageGenerator,
+    pub algorithm: Heuristic,
     /// Are caches persistent?
     pub cache_mode: CacheMode,
     /// Order of maximum number of (random) subsets to generate at each fence.
@@ -81,7 +91,7 @@ pub struct CrashImageGeneratorOptions {
 impl Default for CrashImageGeneratorOptions {
     fn default() -> Self {
         CrashImageGeneratorOptions {
-            algorithm: CrashImageGenerator::Heuristic,
+            algorithm: Heuristic::Reads,
             cache_mode: CacheMode::Volatile,
             max_subsets_log2: 4,
             max_partial_write_count: 16,

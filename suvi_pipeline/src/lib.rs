@@ -23,7 +23,7 @@ use anyhow::{anyhow, bail, Context, Result};
 
 use memory_image::{MemoryImage, MemoryImageMmap};
 use suvi_common::{
-    config::{CrashImageGenerator, CrashImageGeneratorOptions, Test, VMConfig},
+    config::{Heuristic, CrashImageGeneratorOptions, Test, VMConfig},
     fptree::FailurePointTree,
     trace::{self, TraceEntry},
     CrashMetadata, HeuristicState, IncludeNT, PMCrashPersistenceType, SemanticState,
@@ -567,7 +567,7 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
 
         let stacktrace = matches!(
             generator_options.algorithm,
-            CrashImageGenerator::FailurePointTree
+            Heuristic::Fast
         ) || generate_stacktrace;
 
         let work_dir = WorkDir::new(&output_dir.to_str().unwrap().to_string());
@@ -844,7 +844,7 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
         checkpoint_id: isize,
         callstack_option: Option<Vec<u64>>,
     ) -> Result<()> {
-        if let CrashImageGenerator::FailurePointTree = self.generator_options.algorithm {
+        if let Heuristic::Fast = self.generator_options.algorithm {
             match callstack_option {
                 Some(callstack) => {
                     // Check and bail our trace has no callstack at all
@@ -902,14 +902,14 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
             ImageType::Pmem => {
                 // 3. with subsets chosen randomly or by heuristic
                 let do_subsets = match self.generator_options.algorithm {
-                    CrashImageGenerator::Heuristic | CrashImageGenerator::None => true,
+                    Heuristic::Reads | Heuristic::None => true,
                     // Failure Point Tree handling has been done before, so there's nothing to do here
-                    CrashImageGenerator::FailurePointTree => false,
+                    Heuristic::Fast => false,
                 };
                 if do_subsets && fully_persisted_img_hash.is_some() {
                     let fully_persisted_img_hash = fully_persisted_img_hash.unwrap();
                     let include_lines =
-                        if let CrashImageGenerator::Heuristic = self.generator_options.algorithm {
+                        if let Heuristic::Reads = self.generator_options.algorithm {
                             self.reads_heuristic(fence_id, &fully_persisted_img_hash, pmem_mem)?
                         } else {
                             // Without heuristic, consider all modified lines.
@@ -1041,7 +1041,7 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
         // Make sure that PANDA has a boot snapshot for the Reads heuristic.
         if matches!(
             self.generator_options.algorithm,
-            CrashImageGenerator::Heuristic
+            Heuristic::Reads
         ) {
             self.vm.ensure_boot_snapshot()?;
         }
@@ -1156,7 +1156,7 @@ impl<V: VMM> GenericCrashImageGenerator<V> {
                     | PmemTraceEntry::Clwb { metadata, .. } => {
                         if matches!(
                             self.generator_options.algorithm,
-                            CrashImageGenerator::FailurePointTree
+                            Heuristic::Fast
                         ) {
                             if pmem_current_writes
                                 && within_checkpoint_range(last_hypercall_checkpoint)

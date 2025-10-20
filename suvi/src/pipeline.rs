@@ -8,9 +8,10 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use clap::ValueEnum;
 use serde::Serialize;
 use suvi_common::{
-    config::{CacheMode, CrashImageGenerator, CrashImageGeneratorOptions},
+    config::{CacheMode, CrashImageGeneratorOptions, Heuristic},
     Mmss,
 };
 use suvi_pipeline::{
@@ -18,6 +19,32 @@ use suvi_pipeline::{
     GenericCrashImageGenerator, PartialRerunConfig, WarningType,
 };
 use threadpool::ThreadPool;
+
+/// Selects the tracer.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum Tracer {
+    Panda,
+    Qemu,
+}
+
+impl std::fmt::Display for Tracer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}",
+            match *self {
+                Tracer::Panda => "PANDA",
+                Tracer::Qemu => "QEMU",
+            }
+        )
+    }
+}
+
+impl Default for Tracer {
+    fn default() -> Self {
+        Tracer::Panda
+    }
+}
 
 #[derive(Debug, Serialize)]
 pub struct JSONData {
@@ -43,7 +70,7 @@ pub fn analyze(
     output_dir: Option<PathBuf>,
     threads: Option<usize>,
     cov_dir: Option<PathBuf>,
-    generator: Option<String>,
+    heuristic: Heuristic,
     cache_mode: CacheMode,
     json: Option<PathBuf>,
     additional_warnings: bool,
@@ -52,7 +79,7 @@ pub fn analyze(
     trace: bool,
     crash_image: bool,
     semantic_state: bool,
-    qemu_tracer: bool,
+    tracer: Tracer,
 ) -> Result<()> {
     // if no flag is set, we run the full analysis. Enable all steps.
     let rerun_config = if !trace && !crash_image && !semantic_state {
@@ -71,38 +98,17 @@ pub fn analyze(
         }
     };
 
-    let mut gen_config = CrashImageGenerator::Heuristic;
-
-    if let Some(gen) = generator {
-        match &gen[..] {
-            "n" | "none" => {
-                gen_config = CrashImageGenerator::None;
-            }
-            "d" | "default" => {
-                gen_config = CrashImageGenerator::Heuristic;
-            }
-            "f" | "fpt" => {
-                gen_config = CrashImageGenerator::FailurePointTree;
-            }
-            _ => {
-                println!(
-                    "Invalid generator specified. Supported options: (n)one, (d)efault, (f)pt"
-                );
-                return Ok(());
-            }
-        }
-    }
     let generator_options = CrashImageGeneratorOptions {
-        algorithm: gen_config,
+        algorithm: heuristic,
         cache_mode,
         ..CrashImageGeneratorOptions::default()
     };
 
-    let mut tech_config = gen_config.to_string();
+    let mut tech_config = heuristic.to_string();
     if kernel_stacktrace {
-        if let CrashImageGenerator::FailurePointTree = gen_config {
+        if let Heuristic::Fast = heuristic {
             // With FPT, we always collect the kernel stacktrace in the trace, show warning
-            println!("The FPT heuristic always collects a kernel stacktrace. Ignoring flag.");
+            println!("Suvi-Fast always collects a kernel stacktrace. Ignoring flag.");
         } else {
             tech_config.push_str("+ST");
         }
@@ -132,40 +138,37 @@ pub fn analyze(
         let localpool = pool.clone();
         let json_file = json_file.clone();
 
-        pool.execute(move || {
-            if qemu_tracer {
-                run_test_combined::<Qemu>(
-                    txc,
-                    vm_config,
-                    single_test,
-                    real_out_dir,
-                    shared_cov_dir,
-                    localpool,
-                    json_file,
-                    kernel_stacktrace,
-                    verbose,
-                    additional_warnings,
-                    generator_options,
-                    rerun_config,
-                    tech_config,
-                );
-            } else {
-                run_test_combined::<Panda>(
-                    txc,
-                    vm_config,
-                    single_test,
-                    real_out_dir,
-                    shared_cov_dir,
-                    localpool,
-                    json_file,
-                    kernel_stacktrace,
-                    verbose,
-                    additional_warnings,
-                    generator_options,
-                    rerun_config,
-                    tech_config,
-                )
-            }
+        pool.execute(move || match tracer {
+            Tracer::Qemu => run_test_combined::<Qemu>(
+                txc,
+                vm_config,
+                single_test,
+                real_out_dir,
+                shared_cov_dir,
+                localpool,
+                json_file,
+                kernel_stacktrace,
+                verbose,
+                additional_warnings,
+                generator_options,
+                rerun_config,
+                tech_config,
+            ),
+            Tracer::Panda => run_test_combined::<Panda>(
+                txc,
+                vm_config,
+                single_test,
+                real_out_dir,
+                shared_cov_dir,
+                localpool,
+                json_file,
+                kernel_stacktrace,
+                verbose,
+                additional_warnings,
+                generator_options,
+                rerun_config,
+                tech_config,
+            ),
         });
     }
 
@@ -234,10 +237,7 @@ fn run_test1<V: VMM>(
     Vec<String>,
 )> {
     let mut fences_log_text = "fences";
-    if matches!(
-        generator_options.algorithm,
-        CrashImageGenerator::FailurePointTree
-    ) {
+    if matches!(generator_options.algorithm, Heuristic::Fast) {
         fences_log_text = "fences with writes";
     }
 

@@ -4,7 +4,10 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use colored::Colorize;
 use serde::Serialize;
-use suvi_common::{config::CacheMode, Mmss};
+use suvi_common::{
+    config::{CacheMode, Heuristic},
+    Mmss,
+};
 use suvi_pipeline::tester::{ResultAnalyzer, TraceAnalyzer};
 
 mod pipeline;
@@ -19,109 +22,161 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Process a trace and write the resulting PMEM contents to a file.
-    ProcessTrace {
+    /// Run Suvi's analysis pipeline.
+    Run {
+        /// Path to VM definition YAML
+        #[clap(value_parser)]
+        vm_config: PathBuf,
+
+        /// Path to test definition YAML.
+        /// Pass multiple tests for parallel analysis.
+        #[clap(value_parser)]
+        test_config: Vec<PathBuf>,
+
+        /// Path to output directory. Default "."
+        #[clap(long, value_parser)]
+        output_dir: Option<PathBuf>,
+
+        /// Number of threads for analyzing multiple tests in parallel.
+        #[clap(short, long)]
+        threads: Option<usize>,
+
+        /// Output directory for code coverage information
+        #[clap(long, hide = true)]
+        cov_dir: Option<PathBuf>,
+
+        /// Generator heuristic used to generate crash images.
+        #[clap(long, ignore_case = true, default_value_t = Heuristic::Reads)]
+        heuristic: Heuristic,
+
+        /// Simulate volatile or persistent (eADR) caches?
+        #[clap(long, ignore_case = true, default_value_t = CacheMode::Volatile)]
+        cache_mode: CacheMode,
+
+        /// Select the tracer.
+        #[clap(long, ignore_case = true, default_value_t = pipeline::Tracer::Panda)]
+        tracer: pipeline::Tracer,
+
+        /// Write JSON output to this path.
+        #[clap(short, long)]
+        json: Option<PathBuf>,
+
+        /// Detect more warnings during analysis.
+        #[clap(long)]
+        additional_warnings: bool,
+
+        /// Show verbose output
+        #[clap(short, long)]
+        verbose: bool,
+
+        /// Record kernel stack traces with each trace entry
+        #[clap(short, long)]
+        kernel_stacktrace: bool,
+
+        /// Only run the trace generation step.
+        #[clap(long)]
+        trace: bool,
+
+        /// Only run the crash image generation step.
+        #[clap(long)]
+        crash_image: bool,
+
+        /// Only run the semantic state extraction step.
+        #[clap(long)]
+        semantic_state: bool,
+    },
+
+    /// Analyze a test pipeline result.
+    AnalyzeResult {
+        /// Path to the test result directory
+        #[clap(value_parser)]
+        results: PathBuf,
+
+        /// Print state diffs for inatomic operations
+        #[clap(long)]
+        diff: bool,
+
+        /// Enable extra output
+        #[clap(short, long)]
+        verbose: bool,
+
+        /// Rename semantic states to friendlier identifiers
+        #[clap(long)]
+        rename_states: bool,
+
+        /// Print origins for each state
+        #[clap(long)]
+        origins: bool,
+    },
+
+    /// Analyze a set of tests.
+    AnalyzeBulk {
+        /// Paths to test result directories.
+        #[clap(value_parser)]
+        results: Vec<PathBuf>,
+    },
+
+    /// Replay a trace and write the resulting PM contents to a file.
+    ReplayTrace {
         /// size of PMEM area
         #[clap(long)]
         pmem_len: usize,
+
         /// print state at these fences
         #[clap(long)]
         detail_fences: Vec<usize>,
+
         /// include unpersisted lines in output
         #[clap(long)]
         include_unpersisted: bool,
+
         /// trace file to process
         #[clap(value_parser)]
         trace: PathBuf,
+
         /// output file for PMEM contents
         #[clap(value_parser)]
         output: Option<PathBuf>,
     },
 
-    /// Analyze a program based on a VM definition YAML file.
-    Analyze {
-        /// Path to VM definition YAML
-        #[clap(value_parser)]
-        vm_config: PathBuf,
-        /// Path to test definition YAML
-        #[clap(value_parser)]
-        test_config: Vec<PathBuf>,
-        /// Path to output directory. Default "."
-        #[clap(long, value_parser)]
-        output_dir: Option<PathBuf>,
-        /// Number of threads for analyzing multiple tests in parallel.
-        #[clap(short, long)]
-        threads: Option<usize>,
-        #[clap(short, long)]
-        cov_dir: Option<PathBuf>,
-        #[clap(short, long)]
-        /// Generator heuristic used to generate crash images. Options: (n)one, (d)efault, (f)pt.
-        generator: Option<String>,
-        /// Simulate volatile or persistent (eADR) caches?
-        #[clap(long, default_value_t = CacheMode::Volatile)]
-        cache_mode: CacheMode,
-        #[clap(short, long)]
-        /// Write JSON output to this path.
-        json: Option<PathBuf>,
-        #[clap(long)]
-        /// Detect more warnings during analysis.
-        additional_warnings: bool,
-        #[clap(short, long)]
-        /// Show verbose duration timings
-        verbose: bool,
-        #[clap(short, long)]
-        /// Store the kernel stacktrace in the trace. Default: true when using trace analysis or the FPT heuristic, false otherwise
-        kernel_stacktrace: bool,
-        #[clap(long)]
-        /// Only run the trace generation step.
-        trace: bool,
-        #[clap(long)]
-        /// Only run the crash image generation step.
-        crash_image: bool,
-        #[clap(long)]
-        /// Only run the semantic state extraction step.
-        semantic_state: bool,
-        #[clap(short, long)]
-        /// Use the QEMU tracer instead of PANDA.
-        qemu_tracer: bool,
-    },
-
     /// Read a binary trace file and print a textual representation.
     ReadTrace {
-        /// trace file to process
+        /// Trace file to process
         #[clap(value_parser)]
         trace: PathBuf,
 
-        /// vmlinux file to resolve kernel symbols
+        /// `vmlinux` file to resolve kernel symbols
         #[clap(long, value_parser)]
         vmlinux: Option<PathBuf>,
 
-        /// how many entries to skip
+        /// How many entries to skip
         #[clap(long)]
         skip: Option<usize>,
 
-        /// how many entries to show after start (does not account for filter)
+        /// How many entries to show after start (does not account for filter)
         #[clap(long)]
         count: Option<usize>,
 
-        /// comma seperated list of entries to filter. Options: all,read,write,fence,clflush,clflushopt,clwb,wbinvd,(flush, to enable all flushes),hypercall
+        /// Comma seperated list of entries to filter. Options: all,read,write,fence,clflush,clflushopt,clwb,wbinvd,(flush, to enable all flushes),hypercall
         #[clap(long)]
         filter: Option<String>,
 
-        /// filter entries that access these lines
+        /// Filter entries that access these lines
         #[clap(long)]
         lines: Vec<usize>,
-        /// Print PMEM entries
-        #[clap(short, long)]
-        pmem: bool,
-        /// Print NVME entries
-        #[clap(short, long)]
+
+        /// Print only PM entries
+        #[clap(long)]
+        pm: bool,
+
+        /// Print only NVME entries
+        #[clap(long)]
         nvme: bool,
     },
 
-    // Analyze a given Trace file
+    /// Analyze a trace for potential bugs.
     AnalyzeTrace {
-        /// trace file to process
+        /// Trace file to process
         #[clap(value_parser)]
         trace: PathBuf,
 
@@ -129,42 +184,17 @@ enum Commands {
         #[clap(long, value_parser)]
         output_dir: Option<PathBuf>,
 
-        /// vmlinux file to resolve kernel symbols
+        /// `vmlinux` file to resolve kernel symbols
         #[clap(long, value_parser)]
         vmlinux: Option<PathBuf>,
 
+        /// Output JSON
         #[clap(short, long)]
-        /// Create a JSON output instead of the default, human readable text
         json: bool,
 
-        #[clap(short, long)]
-        /// Show all trace_entry information
-        verbose: bool,
-    },
-
-    // Analyze a given Test result
-    AnalyzeResult {
-        /// Path to the test results
-        #[clap(value_parser)]
-        results: PathBuf,
-        /// print diffs for potentially invalid states
-        #[clap(long)]
-        diff: bool,
-        /// enable extra output
+        /// Verbose output with more information for each trace entry
         #[clap(short, long)]
         verbose: bool,
-        /// Rename semantic states to friendlier identifiers.
-        #[clap(long)]
-        rename_states: bool,
-        /// Print origins for each state.
-        #[clap(long)]
-        origins: bool,
-    },
-
-    /// Analyze a set of tests.
-    AnalyzeBulk {
-        #[clap(value_parser)]
-        results: Vec<PathBuf>,
     },
 }
 
@@ -179,7 +209,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::ProcessTrace {
+        Commands::ReplayTrace {
             pmem_len,
             detail_fences,
             include_unpersisted,
@@ -187,13 +217,13 @@ fn main() -> Result<()> {
             output,
         } => replay::process_trace(pmem_len, detail_fences, include_unpersisted, trace, output)?,
 
-        Commands::Analyze {
+        Commands::Run {
             vm_config,
             test_config,
             output_dir,
             threads,
             cov_dir,
-            generator,
+            heuristic,
             cache_mode,
             json,
             verbose,
@@ -202,14 +232,14 @@ fn main() -> Result<()> {
             trace,
             crash_image,
             semantic_state,
-            qemu_tracer,
+            tracer,
         } => pipeline::analyze(
             vm_config,
             test_config,
             output_dir,
             threads,
             cov_dir,
-            generator,
+            heuristic,
             cache_mode,
             json,
             verbose,
@@ -218,7 +248,7 @@ fn main() -> Result<()> {
             trace,
             crash_image,
             semantic_state,
-            qemu_tracer,
+            tracer,
         )?,
 
         Commands::ReadTrace {
@@ -228,15 +258,15 @@ fn main() -> Result<()> {
             count,
             filter,
             lines,
-            mut pmem,
+            mut pm,
             mut nvme,
         } => {
-            if !pmem && !nvme {
-                pmem = true;
+            if !pm && !nvme {
+                pm = true;
                 nvme = true;
             }
             let ta = TraceAnalyzer::new();
-            ta.read_trace(trace, vmlinux, filter, lines, skip, count, pmem, nvme)?;
+            ta.read_trace(trace, vmlinux, filter, lines, skip, count, pm, nvme)?;
         }
 
         Commands::AnalyzeTrace {

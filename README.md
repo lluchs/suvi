@@ -19,7 +19,7 @@ nix build .
 vms=$(nix build --print-out-paths --no-link .#fs-testing.vms)
 
 # Test a file system (creates a folder `vm_nova`)
-result/bin/suvi analyze $vms/vm_nova.yaml fs-testing/tests/test_*.yaml
+result/bin/suvi run $vms/vm_nova.yaml fs-testing/tests/test_*.yaml
 
 # Inspect results
 result/bin/suvi analyze-bulk vm_nova/test_*
