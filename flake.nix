@@ -14,7 +14,6 @@
     panda = {
       url = "github:lluchs/panda/flake";
       inputs.nixpkgs.follows = "nixpkgs";
-      inputs.panda-config.url = "path:./config.panda";
     };
     zig = {
       url = "github:mitchellh/zig-overlay";
@@ -27,6 +26,11 @@
     system = "x86_64-linux";
     overlays = [ fenix.overlays.default ];
     pkgs = import nixpkgs { inherit system overlays; };
+
+    pandaPkgs = panda.packages.${system}.pkgsWithConfig {
+      configFile = ./config.panda;
+      targetList = [ "x86_64-softmmu" ];
+    };
 
     qemu-suvi = (pkgs.callPackage ./nix/qemu.nix {
       # Disable most features.
@@ -63,8 +67,7 @@
     };
     suvi = pkgs.callPackage ./nix/suvi.nix {
       inherit globset qemu-suvi suvi-rust;
-      panda = panda.packages.${system}.default;
-      pypanda = panda.packages.${system}.pypanda;
+      inherit (pandaPkgs) panda pypanda;
     };
 
     hypercall = pkgs.callPackage ./hypercall/default.nix { };

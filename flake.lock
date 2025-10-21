@@ -78,11 +78,11 @@
     "libosi-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1728766783,
-        "narHash": "sha256-J1PD5pIYRK1tdIo4llhm/n3aa+bg066yrKNAx6zN1WE=",
+        "lastModified": 1747316194,
+        "narHash": "sha256-W0UivJRKsOAvUz7sNnb4ieF+SCviCCgNEcS6e9fIHhA=",
         "owner": "panda-re",
         "repo": "libosi",
-        "rev": "8b1d9f172d58761b646d2bc43fdcde1d0227f479",
+        "rev": "70855ec07c8185ef89f7bebfc25d616ad81ca3ab",
         "type": "github"
       },
       "original": {
@@ -93,11 +93,11 @@
     },
     "nix-filter": {
       "locked": {
-        "lastModified": 1731533336,
-        "narHash": "sha256-oRam5PS1vcrr5UPgALW0eo1m/5/pls27Z/pabHNy2Ms=",
+        "lastModified": 1757882181,
+        "narHash": "sha256-+cCxYIh2UNalTz364p+QYmWHs0P+6wDhiWR4jDIKQIU=",
         "owner": "numtide",
         "repo": "nix-filter",
-        "rev": "f7653272fd234696ae94229839a99b73c9ab7de0",
+        "rev": "59c44d1909c72441144b93cf0f054be7fe764de5",
         "type": "github"
       },
       "original": {
@@ -145,15 +145,14 @@
         "nixpkgs": [
           "nixpkgs"
         ],
-        "nixpkgs-wireshark": "nixpkgs-wireshark",
-        "panda-config": "panda-config"
+        "nixpkgs-wireshark": "nixpkgs-wireshark"
       },
       "locked": {
-        "lastModified": 1733417595,
-        "narHash": "sha256-shv/f/qp+lAN2rtGMLu2IlnAULVK2AzTBe+q/ckxqm4=",
+        "lastModified": 1761057345,
+        "narHash": "sha256-YfobBMH/o+VhJNSQki3Xmwh4niTvudqRmqbDoevV4Yw=",
         "owner": "lluchs",
         "repo": "panda",
-        "rev": "624ab104d7dd59fc661f74b80eb8054d60b5bfe2",
+        "rev": "1dff4c75732ac11afb625a0ea7649b6b99ccd7c5",
         "type": "github"
       },
       "original": {
@@ -162,18 +161,6 @@
         "repo": "panda",
         "type": "github"
       }
-    },
-    "panda-config": {
-      "flake": false,
-      "locked": {
-        "path": "./config.panda",
-        "type": "path"
-      },
-      "original": {
-        "path": "./config.panda",
-        "type": "path"
-      },
-      "parent": []
     },
     "root": {
       "inputs": {
