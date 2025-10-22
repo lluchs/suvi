@@ -24,9 +24,15 @@ test-panda:
     - "nix profile install nixpkgs#jq nixpkgs#bash nixpkgs#findutils"
     - "export vmsdir=$(nix build --print-out-paths .#fs-testing.vms)"
     - "export bin=$(nix build --print-out-paths .)/bin"
+    - |
+      run-test() {
+        for vm in vm_nova vm_nova-protection; do
+          "$bin"/suvi run --json out.json "$vmsdir/$vm.yaml" fs-testing/tests/test_*.yaml
+          cat out.json >> "$1"
+        done
+      }
   script:
-    - "fs-testing/tests/run-parallel-all.sh -P 16 --vm vm_nova --vm vm_nova-protection -j"
-    - "cp results/run_rust_parallel_all/rust_parallel_results.json panda.json"
+    - run-test panda.json
     - "jq . panda.json"
   artifacts:
     paths:
@@ -37,8 +43,7 @@ test-qemu:
   stage: test
   before_script: *test_setup
   script:
-    - "fs-testing/tests/run-parallel-all.sh -P 16 --vm vm_nova --vm vm_nova-protection -j -q"
-    - "cp results/run_rust_parallel_all/rust_parallel_results.json qemu.json"
+    - run-test qemu.json
     - "jq . qemu.json"
   artifacts:
     paths:

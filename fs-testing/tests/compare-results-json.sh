@@ -3,6 +3,7 @@
 set -u
 
 if [[ $# -ne 2 ]]; then
+  echo >&2 "Compare JSON output of multiple Suvi pipeline runs (suvi run --json)."
   echo >&2 "Usage: $0 <file 1> <file 2>"
   exit 1
 fi
@@ -13,18 +14,16 @@ tmp=$(mktemp -d)
 
 RESULT_COLUMNS="pmem_fences, nvme_flushes, crash_images, semantic_states"
 results_to_table() {
-  jq -r '
-    [to_entries[] |
-      . as $kv |
-      .value.results[] |
-      {vm: $kv.key, test, '"$RESULT_COLUMNS"'}] |
-      [first | to_entries[] | .key], (.[] | [.[]]) |
-      @tsv' $1 | \
+  jq -rs '
+    [.[] | {vm, test, '"$RESULT_COLUMNS"'}] |
+    sort_by(.vm, .test) |
+    [first | to_entries[] | .key], (.[] | [.[]]) |
+    @tsv' "$1" | \
   column -t
 }
 
-table1=$(basename $file1).txt
-table2=$(basename $file2).txt
+table1=$(basename "$file1").txt
+table2=$(basename "$file2").txt
 results_to_table "$file1" > "$tmp/$table1"
 results_to_table "$file2" > "$tmp/$table2"
 
